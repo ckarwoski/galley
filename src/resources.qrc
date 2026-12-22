@@ -1,0 +1,30 @@
+<RCC>
+    <qresource prefix="/">
+        <file alias="Main.qml">Main.qml</file>
+        <file alias="BarField.qml">BarField.qml</file>
+        <file alias="BarButton.qml">BarButton.qml</file>
+        <file alias="DialogButton.qml">DialogButton.qml</file>
+        <file alias="FooterIcon.qml">FooterIcon.qml</file>
+        <file alias="Tip.qml">Tip.qml</file>
+        <file alias="galley.svg">../share/galley.svg</file>
+        <file alias="i18n/en.json">i18n/en.json</file>
+        <file alias="grammars/ansible-jinja-braces.json">grammars/ansible-jinja-braces.json</file>
+        <file alias="grammars/ansible-jinja-conditionals.json">grammars/ansible-jinja-conditionals.json</file>
+        <file alias="grammars/ansible-jinja-double-quote-escape.json">grammars/ansible-jinja-double-quote-escape.json</file>
+        <file alias="grammars/ansible-jinja-single-quote-escape.json">grammars/ansible-jinja-single-quote-escape.json</file>
+        <file alias="grammars/ansible-keywords.json">grammars/ansible-keywords.json</file>
+        <file alias="grammars/ansible.json">grammars/ansible.json</file>
+        <file alias="grammars/css.json">grammars/css.json</file>
+        <file alias="grammars/diff.json">grammars/diff.json</file>
+        <file alias="grammars/git-commit.json">grammars/git-commit.json</file>
+        <file alias="grammars/ini.json">grammars/ini.json</file>
+        <file alias="grammars/jinja.json">grammars/jinja.json</file>
+        <file alias="grammars/json.json">grammars/json.json</file>
+        <file alias="grammars/lua.json">grammars/lua.json</file>
+        <file alias="grammars/markdown.json">grammars/markdown.json</file>
+        <file alias="grammars/python.json">grammars/python.json</file>
+        <file alias="grammars/shell.json">grammars/shell.json</file>
+        <file alias="grammars/toml.json">grammars/toml.json</file>
+        <file alias="grammars/yaml.json">grammars/yaml.json</file>
+    </qresource>
+</RCC>

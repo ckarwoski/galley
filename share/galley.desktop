@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Galley
+GenericName=Text Editor
+Comment=A fast text editor that never loses unsaved work
+Exec=galley %F
+Icon=galley
+Terminal=false
+Categories=Utility;TextEditor;
+MimeType=text/plain;text/markdown;text/x-log;text/csv;application/json;application/x-shellscript;application/xml;application/toml;application/yaml;
+StartupWMClass=galley
