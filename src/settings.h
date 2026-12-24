@@ -4,6 +4,7 @@
 #include <QMap>
 #include <QSettings>
 #include <QTimer>
+#include <cmath>
 
 // What the user can set, kept in ~/.config/galley/galley.conf, which is meant
 // to be edited by hand too.
@@ -29,17 +30,21 @@ public:
             set("font/family", family);
     }
     // The size that was set, and how far the text is zoomed from it.
-    double fontSize() const { return qBound(6.0, baseSize() + m_values.value("view/zoom", 0.0).toDouble(), 72.0); }
+    double fontSize() const { return qBound(6.0, baseSize() + decimal("view/zoom", 0), 72.0); }
     void setTextScale(double scale) {
         if (scale == m_textScale)
             return;
         m_textScale = scale;
         emit changed();
     }
-    double lineHeight() const { return qBound(1.0, m_values.value("font/lineHeight", 1.35).toDouble(), 3.0); }
+    double lineHeight() const { return qBound(1.0, decimal("font/lineHeight", 1.35), 3.0); }
     bool ligatures() const { return m_values.value("font/ligatures", true).toBool(); }
     // For how many days the undo history of closed files is kept.
-    int historyDays() const { return qBound(0, m_values.value("history/days", 30).toInt(), 3650); }
+    int historyDays() const {
+        bool ok = false;
+        const int days = m_values.value("history/days").toInt(&ok);
+        return ok ? qBound(0, days, 3650) : 30;
+    }
     bool wrap() const { return m_values.value("view/wrap", false).toBool(); }
     void setWrap(bool wrapped) { set("view/wrap", wrapped); }
     bool invisibles() const { return m_values.value("view/invisibles", false).toBool(); }
@@ -59,7 +64,13 @@ signals:
     void changed();
 
 private:
-    double baseSize() const { return qBound(6.0, m_values.value("font/size", qRound(14 * m_textScale)).toDouble(), 72.0); }
+    // What isn't a number counts as not set, rather than as 0.
+    double decimal(const QString &key, double otherwise) const {
+        bool ok = false;
+        const double value = m_values.value(key).toDouble(&ok);
+        return ok && std::isfinite(value) ? value : otherwise;
+    }
+    double baseSize() const { return qBound(6.0, decimal("font/size", qRound(14 * m_textScale)), 72.0); }
     void set(const QString &key, const QVariant &value);
     void write();
 

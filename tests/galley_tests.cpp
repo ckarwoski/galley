@@ -28,6 +28,7 @@
 #include <unistd.h>
 
 #include "app.h"
+#include "portalfilepicker.h"
 #include "remote.h"
 #include "theme.h"
 #include "translator.h"
@@ -2776,6 +2777,230 @@ private slots:
         workspace.restoreSession();
         QCOMPARE(workspace.count(), 3);
         QCOMPARE(workspace.current()->title(), QString("file3"));
+    }
+
+    void aSaveEndingAfterItsTabClosedRemovesNothing() {
+        // Not under /tmp, whose files leave nothing behind.
+        QTemporaryDir dir(QDir::currentPath() + "/closing-XXXXXX");
+        const QString path = dir.path() + "/file", state = dir.path() + "/state", here = dir.path() + "/here";
+        QVERIFY(write(path, "file\n"));
+        QVERIFY(QDir().mkpath(here + "/folder"));
+        QVERIFY(write(here + "/precious", "text\n"));
+        // What went wrong emptied the working directory: let it be this one.
+        const QString before = QDir::currentPath();
+        const auto back = qScopeGuard([&] { QDir::setCurrent(before); });
+        QVERIFY(QDir::setCurrent(here));
+        Workspace workspace(state);
+        workspace.restoreSession();
+        Document *document = workspace.openPath(path);
+        document->apply({{0, 0, "changed "}}, Selection::at(8));
+        QPointer<Document> closed(document);
+        document->save();
+        QThreadPool::globalInstance()->waitForDone(); // written, but not yet told
+        workspace.closeWithoutSaving(document);
+        QTRY_VERIFY(!closed);
+        QCOMPARE(read(here + "/precious"), QByteArray("text\n"));
+        QVERIFY(QFile::exists(here + "/folder"));
+        QVERIFY(!Document::canRestore(state + "/documents"));
+        workspace.reopenClosed();
+        QCOMPARE(workspace.current()->text().bytes(), QByteArray("changed file\n"));
+    }
+
+    void aClosedDocumentStartsNoRecovery() {
+        QTemporaryDir dir;
+        Document document(dir.path() + "/document");
+        QVERIFY(write(dir.path() + "/file", "text\n"));
+        document.open(dir.path() + "/file");
+        document.discard();
+        document.apply({{0, 0, "late "}}, Selection::at(0));
+        QVERIFY(!QFile::exists(dir.path() + "/document"));
+        document.moveRecovery({});
+        QVERIFY(QFile::exists(dir.path() + "/file"));
+    }
+
+    void anUnreadableCopyIsMadeUpForByTheFile() {
+        QCOMPARE(Text::fromStorage(nullptr).size(), 0);
+        if (::geteuid() == 0)
+            QSKIP("root can read everything");
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/file", folder = dir.path() + "/document";
+        QVERIFY(write(path, "hello\n"));
+        {
+            Document document(folder);
+            document.open(path);
+            document.apply({{0, 1, "J"}}, Selection::at(1));
+        }
+        const auto copies = QDir(folder).entryInfoList({"base-*"}, QDir::Files);
+        QCOMPARE(copies.size(), 1);
+        QVERIFY(QFile::setPermissions(copies[0].filePath(), {}));
+        {
+            Document document(folder);
+            QVERIFY(document.restore());
+            QCOMPARE(document.text().bytes(), QByteArray("Jello\n"));
+        }
+        QVERIFY(write(path, "another\n"));
+        Document document(folder);
+        QVERIFY(!document.restore());
+    }
+
+    void settingsThatAreNotNumbersAreNotZero() {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/galley.conf";
+        for (const QByteArray bad : {"", "30d", "nan", "1,5"}) {
+            QVERIFY(write(path, "[history]\ndays=" + bad + "\n[font]\nsize=" + bad + "\nlineHeight=" + bad + "\n[view]\nzoom=" + bad + "\n"));
+            const Settings settings(path);
+            QCOMPARE(settings.historyDays(), 30);
+            QCOMPARE(settings.fontSize(), 14.0);
+            QCOMPARE(settings.lineHeight(), 1.35);
+        }
+        QVERIFY(write(path, "[history]\ndays=0\n[font]\nsize=20\n"));
+        const Settings settings(path);
+        QCOMPARE(settings.historyDays(), 0);
+        QCOMPARE(settings.fontSize(), 20.0);
+    }
+
+    void savingSomewhereElseEntirelyLeavesTheFile() {
+        QCOMPARE(PortalFilePicker::localPath("file:///a/b%20c"), QString("/a/b c"));
+        QCOMPARE(PortalFilePicker::localPath("sftp://host/a"), QString());
+        QCOMPARE(PortalFilePicker::localPath("file:///a%00b"), QString());
+        struct : FilePicker {
+            void openFiles(const QString &) override {}
+            void saveFile(const QString &, const QString &) override { emit saveSelected({}); }
+        } picker;
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/file";
+        QVERIFY(write(path, "file\n"));
+        Workspace workspace(dir.path() + "/state", &picker);
+        workspace.restoreSession();
+        Document *document = workspace.openPath(path);
+        document->apply({{0, 0, "changed "}}, Selection::at(8));
+        workspace.saveAs();
+        QVERIFY(!document->saving());
+        QCOMPARE(read(path), QByteArray("file\n"));
+    }
+
+    void oneLargeDiscardedTabLeavesTheOthers() {
+        QTemporaryDir dir;
+        const QString state = dir.path() + "/state", old = state + "/closed/old", large = state + "/discarded/large";
+        QVERIFY(QDir().mkpath(old));
+        QVERIFY(write(old + "/journal", "text"));
+        QTest::qWait(20);
+        QVERIFY(QDir().mkpath(large));
+        QVERIFY(write(large + "/base-0", {}));
+        QVERIFY(QFile::resize(large + "/base-0", 300ll * 1024 * 1024)); // takes no room
+        Workspace workspace(state);
+        workspace.keepClosed(30);
+        QVERIFY(!QFile::exists(large)); // more than is kept in all
+        QVERIFY(QFile::exists(old));
+    }
+
+    void wrappedRowsFollowTheTabSize() {
+        Editing e((QByteArray(20, '\t') + "word word word word word\n").repeated(5));
+        e.view.setProperty("wrap", true);
+        const auto fresh = [&] {
+            EditorView view;
+            view.setSize(e.view.size());
+            view.setProperty("wrap", true);
+            view.setDocument(&e.document);
+            return view.contentHeight();
+        };
+        double height = 0;
+        for (const int indent : {-8, -2, -8}) {
+            e.document.chooseIndent(indent);
+            QVERIFY(e.view.contentHeight() != height);
+            height = e.view.contentHeight();
+            QCOMPARE(height, fresh());
+            e.key(Qt::Key_Home, Qt::ControlModifier);
+            for (int i = 0; i < 40; ++i)
+                e.key(Qt::Key_Down);
+            QCOMPARE(e.view.caretLine(), 6);
+        }
+    }
+
+    void whatIsScrolledPastIsNotHighlighted() {
+        Editing e(QByteArray(1000, 'a') + "\n");
+        QQuickWindow window;
+        window.resize(600, 400);
+        e.view.setParentItem(window.contentItem());
+        e.view.setSelectionColor(Qt::red);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        const auto red = [&](const Selection &selection) {
+            e.document.selection = selection;
+            e.view.update();
+            const QImage image = window.grabWindow();
+            int count = 0;
+            for (int y = 0; y < image.height(); ++y)
+                for (int x = 0; x < image.width(); ++x)
+                    count += image.pixelColor(x, y) == QColor(Qt::red);
+            return count;
+        };
+        QVERIFY(red(Selection::range(0, 80)) > 0); // and how wide the line is, known once drawn
+        e.view.setProperty("scrollX", 3000.0);
+        QCOMPARE(e.view.property("scrollX").toDouble() > 2000, true);
+        QCOMPARE(red(Selection::range(0, 80)), 0);
+        QVERIFY(red(Selection::range(0, 1000)) > 0);
+        e.view.setParentItem(nullptr);
+    }
+
+    void dialogsAndTheFindBarKeepWhatTheyHave() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        Theme theme(dir.path());
+        App galley(dir.path() + "/state", dir.path() + "/galley.conf", nullptr);
+        QVERIFY(write(dir.path() + "/a", "foo fooo bar\n"));
+        QVERIFY(write(dir.path() + "/b", "other\n"));
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        galley.install(engine);
+        galley.workspace.restoreSession();
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        auto *editor = qobject_cast<EditorView *>(item(window->contentItem(), "editor"));
+        Document *b = galley.workspace.openPath(dir.path() + "/b"), *a = galley.workspace.openPath(dir.path() + "/a");
+
+        // Going from finding to replacing keeps the expression.
+        const auto pattern = [&] { return galley.finder.property("pattern").toString(); };
+        QTest::keyClick(window, Qt::Key_F, Qt::ControlModifier);
+        QTRY_VERIFY(item(window->contentItem(), "findField")->hasActiveFocus());
+        galley.finder.setRegex(true);
+        for (const char c : QByteArray("fo+"))
+            QTest::keyClick(window, c);
+        QTRY_COMPARE(galley.finder.position(), 1);
+        for (const auto key : {Qt::Key_H, Qt::Key_F}) {
+            QTest::keyClick(window, key, Qt::ControlModifier);
+            QCOMPARE(pattern(), QString("fo+"));
+            QVERIFY(galley.finder.property("regex").toBool());
+        }
+        editor->forceActiveFocus(); // the match is still selected
+        QTest::keyClick(window, Qt::Key_H, Qt::ControlModifier);
+        QCOMPARE(pattern(), QString("fo+"));
+        // Something else selected in the text is what to find next.
+        editor->forceActiveFocus();
+        editor->select(Selection::range(9, 12));
+        QTest::keyClick(window, Qt::Key_F, Qt::ControlModifier);
+        QCOMPARE(pattern(), QString("bar"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(editor->hasActiveFocus());
+
+        // Another tab coming up doesn't take the keyboard from a question.
+        a->apply({{0, 0, "mine "}}, Selection::at(0));
+        QVERIFY(write(dir.path() + "/a", "theirs, and longer\n"));
+        a->save();
+        auto *question = window->findChild<QObject *>("overwriteDialog");
+        QTRY_VERIFY(question->property("opened").toBool());
+        galley.workspace.openPath(dir.path() + "/b");
+        QCOMPARE(galley.workspace.current(), b);
+        QVERIFY(!editor->hasActiveFocus());
+        QTest::keyClick(window, 'q');
+        QCOMPARE(b->text().bytes(), QByteArray("other\n"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!question->property("visible").toBool());
+        QTRY_VERIFY(editor->hasActiveFocus());
     }
 
     void windowLoadsAndAnswersTheKeyboard() {

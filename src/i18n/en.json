@@ -4,6 +4,7 @@
   "%1 has a name that isn't UTF-8. Rename it to open it.": "%1 has a name that isn't UTF-8. Rename it to open it.",
   "%1 is UTF-16, and Galley only edits UTF-8. Convert it with iconv first.": "%1 is UTF-16, and Galley only edits UTF-8. Convert it with iconv first.",
   "%1 is a folder.": "%1 is a folder.",
+  "%1 is not a file on this computer.": "%1 is not a file on this computer.",
   "%1 is not a regular file.": "%1 is not a regular file.",
   "%1 is open in another tab. Close that tab first, or choose another name.": "%1 is open in another tab. Close that tab first, or choose another name.",
   "%1 of %2": "%1 of %2",

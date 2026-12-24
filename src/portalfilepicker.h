@@ -19,6 +19,9 @@ public:
     void openFiles(const QString &folder) override;
     void saveFile(const QString &folder, const QString &name) override;
 
+    // The local file a URI names; empty when it names something else.
+    static QString localPath(const QString &uri);
+
 private slots:
     void handleResponse(uint response, const QVariantMap &results);
 

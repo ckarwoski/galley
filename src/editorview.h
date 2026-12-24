@@ -299,6 +299,7 @@ private:
     std::vector<qint64> m_rows;
     Text m_wrapped;    // the text they are for
     int m_columns = 0; // and the width
+    int m_wrappedTab = 4; // and how wide a tab was
     bool m_placed = false; // the scroll position is of this document in this view
 
     std::vector<double> m_wantedX; // where vertical movement would like to be

@@ -40,7 +40,8 @@ ApplicationWindow {
     }
     function number(value) { return Number(value).toLocaleString(Qt.locale(), 'f', 0) }
     function openBar(name) {
-        if (name === "find")
+        // With the bar open, what is selected is mostly the match it found.
+        if (name === "find" && (bar !== "find" || (editor.activeFocus && finder.position === 0)))
             finder.useSelection()
         finder.active = name === "find"
         bar = name
@@ -94,7 +95,7 @@ ApplicationWindow {
             if (overwriteDialog.document === document) { overwriteDialog.close(); overwriteDialog.document = null }
         }
         function onGoToLine(line) { editor.goToLine(line) }
-        function onCurrentChanged() { if (win.bar === "" && !closeDialog.opened) editor.forceActiveFocus() }
+        function onCurrentChanged() { if (win.bar === "" && !closeDialog.visible && !overwriteDialog.visible && !help.visible && !fontPicker.visible) editor.forceActiveFocus() }
         function onRaiseRequested() { win.show(); win.raise(); win.requestActivate() }
     }
     Connections {

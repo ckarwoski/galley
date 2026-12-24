@@ -74,7 +74,8 @@ Workspace::Workspace(const QString &stateFolder, FilePicker *picker, QObject *pa
                 openPath(path);
         });
         connect(m_picker, &FilePicker::saveSelected, this, [this](const QString &path) {
-            if (!m_savingAs)
+            // An empty path would save over the file it has now.
+            if (!m_savingAs || path.isEmpty())
                 return;
             // Two tabs with one file would each save over the other.
             if (const Document *other = openAt(path); other && other != m_savingAs) {
@@ -206,10 +207,14 @@ void Workspace::pruneClosed() {
     // The newest first.
     std::sort(all.begin(), all.end(), [](const QFileInfo &a, const QFileInfo &b) { return a.lastModified() > b.lastModified(); });
     for (const QFileInfo &closed : std::as_const(all)) {
+        qint64 size = 0;
         for (const QFileInfo &file : QDir(closed.filePath()).entryInfoList(QDir::Files))
-            kept += file.size();
-        if (m_keepDays <= 0 || closed.lastModified() < oldest || kept > MostKept)
+            size += file.size();
+        // One that goes takes no room from the others.
+        if (m_keepDays <= 0 || closed.lastModified() < oldest || kept + size > MostKept)
             QDir(closed.filePath()).removeRecursively();
+        else
+            kept += size;
     }
 }
 
@@ -451,6 +456,8 @@ void Workspace::remove(int index) {
         pruneClosed();
     else
         document->discard();
+    // A save that ends before it is deleted has nothing left to do here.
+    disconnect(document, nullptr, this, nullptr);
     document->deleteLater();
     watch();
 }

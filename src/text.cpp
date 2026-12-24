@@ -329,7 +329,7 @@ bool visitRuns(const NodePtr &node, qint64 from, qint64 to, const std::function<
 
 Text Text::fromStorage(std::shared_ptr<Storage> storage) {
     Text text;
-    if (storage->size() > 0)
+    if (storage && storage->size() > 0)
         text.m_root = make(storage, 0, storage->size(), storage->newlines(0, storage->size()), randomPriority(), nullptr,
                            nullptr);
     return text;

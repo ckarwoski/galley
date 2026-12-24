@@ -142,6 +142,12 @@ void PortalFilePicker::requestFile(const QString &method, const QString &title,
     });
 }
 
+QString PortalFilePicker::localPath(const QString &uri) {
+    const QUrl url(uri);
+    const QString path = url.isLocalFile() ? url.toLocalFile() : QString();
+    return path.contains(QChar::Null) ? QString() : path;
+}
+
 void PortalFilePicker::handleResponse(uint response, const QVariantMap &results) {
     const Action action = m_pendingAction;
     clearPending();
@@ -154,8 +160,14 @@ void PortalFilePicker::handleResponse(uint response, const QVariantMap &results)
         return;
 
     QStringList paths;
-    for (const QString &uri : uris)
-        paths << QUrl(uri).toLocalFile();
+    for (const QString &uri : uris) {
+        if (const QString path = localPath(uri); !path.isEmpty())
+            paths << path;
+        else
+            emit failed(tr("%1 is not a file on this computer.").arg(uri));
+    }
+    if (paths.isEmpty())
+        return;
     if (action == Action::Open)
         emit openSelected(paths);
     else if (action == Action::Save)

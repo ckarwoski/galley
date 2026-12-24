@@ -92,7 +92,7 @@ public:
     bool conflict() const { return m_conflict; }
     bool crlf() const { return m_crlf; }
     QByteArray newline() const { return m_crlf ? "\r\n" : "\n"; }
-    bool editable() const { return !m_loading && !m_locked && !m_unread; }
+    bool editable() const { return !m_loading && !m_locked && !m_unread && !m_closed; }
     // A running command holds the text still, so its output still fits.
     void setLocked(bool locked);
     bool locked() const { return m_locked; }
@@ -211,6 +211,7 @@ private:
     bool m_everSaved = false; // m_saved is what the file holds
     DiskStamp m_stamp;
     bool m_dirty = false, m_loading = false, m_saving = false, m_conflict = false, m_crlf = false, m_locked = false;
+    bool m_closed = false; // its recovery files are gone or put away, and stay so
     bool m_unread = false; // the file could not be read, so the text isn't what it holds
     QString m_chosenLanguage, m_language;
     int m_chosenIndent = 0;

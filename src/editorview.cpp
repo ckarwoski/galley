@@ -299,11 +299,11 @@ std::vector<qint64> EditorView::countRows(qint64 first, qint64 last) const {
             counts.push_back((line.size() + m_columns - 1) / m_columns);
         // Most lines fit: nothing but a tab is wider than its bytes are many.
         else if (line.size() <= m_columns
-                 && (line.size() * m_metrics.tabSize <= m_columns
-                     || line.size() + std::count(line.begin(), line.end(), '\t') * (m_metrics.tabSize - 1) <= m_columns))
+                 && (line.size() * m_wrappedTab <= m_columns
+                     || line.size() + std::count(line.begin(), line.end(), '\t') * (m_wrappedTab - 1) <= m_columns))
             counts.push_back(1);
         else
-            counts.push_back(qint64(wrapLine(line.toByteArray(), m_columns, m_metrics.tabSize).size()));
+            counts.push_back(qint64(wrapLine(line.toByteArray(), m_columns, m_wrappedTab).size()));
         at = next + 1;
         if (next == bytes.size())
             break;
@@ -318,7 +318,7 @@ void EditorView::rewrap() {
         return;
     const int columns = std::max(10, int((width() - m_gutter - Padding - ScrollBarRoom) / m_metrics.cell));
     const bool wrap = m_wrap && text().size() <= MostWrapped && text().lineCount() <= MostWrappedLines;
-    if (wrap ? wraps() && columns == m_columns && m_wrapped.sameVersion(text()) : !wraps()) {
+    if (wrap ? wraps() && columns == m_columns && m_metrics.tabSize == m_wrappedTab && m_wrapped.sameVersion(text()) : !wraps()) {
         m_placed = true;
         return;
     }
@@ -330,6 +330,7 @@ void EditorView::rewrap() {
     m_wrapped = Text();
     if (wrap) {
         m_columns = columns;
+        m_wrappedTab = m_metrics.tabSize;
         m_wrapped = text();
         m_rows = {0};
         m_rows.reserve(size_t(text().lineCount()) + 1);
@@ -379,7 +380,7 @@ EditorView::Layout EditorView::layout(qint64 number) const {
     if (wraps())
         result.count = m_rows[size_t(number) + 1] - m_rows[size_t(number)];
     if (result.count > 1 && result.end - result.start <= LongLine)
-        result.starts = wrapLine(text().read(result.start, result.end - result.start), m_columns, m_metrics.tabSize);
+        result.starts = wrapLine(text().read(result.start, result.end - result.start), m_columns, m_wrappedTab);
     return result;
 }
 
@@ -2089,8 +2090,9 @@ QSGNode *EditorView::updatePaintNode(QSGNode *old, UpdatePaintNodeData *) {
     const double left = m_gutter + Padding - scrollX() + originSnap(origin.x());
     const double top = Padding - scrollY() + originSnap(origin.y());
     const auto fill = [&](QSGNode *parent, double x, double y, double w, double h, const QColor &color) {
+        const double end = std::min(x + w, width() + 10);
         x = std::max(x, -10.0);
-        w = std::min(w, width() + 20);
+        w = end - x;
         if (w <= 0 || h <= 0 || color.alpha() == 0 || !color.isValid())
             return;
         auto *node = window()->createRectangleNode();

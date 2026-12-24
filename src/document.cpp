@@ -532,6 +532,8 @@ void Document::redo() {
 // Begins a journal at the current version. A new one replaces an old one in
 // a single rename, so there is always one that is whole.
 bool Document::startJournal() {
+    if (m_closed) // work that was still under way can end after that
+        return false;
     QDir().mkpath(m_folder);
     QFile::setPermissions(m_folder, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
     const QString old = m_base;
@@ -652,6 +654,7 @@ void Document::closeJournal() {
 
 void Document::discard() {
     ++m_generation;
+    m_closed = true;
     closeJournal();
     if (!m_folder.isEmpty())
         QDir(m_folder).removeRecursively();
@@ -681,6 +684,7 @@ bool Document::moveAway(const QString &folder) {
         return false;
     ::utimensat(AT_FDCWD, QFile::encodeName(folder).constData(), nullptr, 0); // when it was closed
     m_folder.clear();
+    m_closed = true;
     return true;
 }
 
@@ -708,7 +712,9 @@ void Document::openWithHistory(const QString &path, const QString &folder) {
 }
 
 void Document::moveRecovery(const QString &folder) {
-    if (folder == m_folder || m_loading)
+    // Without a folder of its own there is nothing to move, and an empty path
+    // would name the working directory.
+    if (m_closed || m_folder.isEmpty() || folder.isEmpty() || folder == m_folder || m_loading)
         return;
     const QString oldFolder = std::exchange(m_folder, folder), oldBase = std::exchange(m_base, {});
     closeJournal();
@@ -764,10 +770,13 @@ Document::Restored Document::replay(const QString &folder) {
             if (length > 0) {
                 QString error;
                 const QString base = folder + "/" + result.base;
+                std::shared_ptr<Storage> copy;
                 if (QFileInfo(base).size() == length)
-                    text = Text::fromStorage(Storage::fromPrivateFile(base, &error));
-                // The copy may not have reached the disk, but an untouched
-                // original is just as good.
+                    copy = Storage::fromPrivateFile(base, &error);
+                // The copy may not have reached the disk, or can't be read, but
+                // an untouched original is just as good.
+                if (copy)
+                    text = Text::fromStorage(copy);
                 else if (QFile original(result.path); clean && DiskStamp::of(result.path) == result.stamp
                                                       && original.open(QIODevice::ReadOnly))
                     text = Text::fromBytes(original.readAll());
