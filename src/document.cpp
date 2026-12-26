@@ -675,6 +675,8 @@ bool Document::keepDiscarded(const QString &folder) {
 }
 
 bool Document::moveAway(const QString &folder) {
+    if (folder.isEmpty() || m_folder.isEmpty()) // QDir("") is the working directory
+        return false;
     sync(true);
     ++m_generation;
     closeJournal();

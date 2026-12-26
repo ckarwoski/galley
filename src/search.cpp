@@ -60,8 +60,10 @@ void eachMatch(const Text &text, qint64 from, const pcre2_code *code, const std:
             end = text.lineStart(text.lineOf(base + Window));
             if (end <= base) { // one enormous line
                 end = base + Window;
-                while ((text.at(end) & 0xC0) == 0x80)
+                while (end > base && (text.at(end) & 0xC0) == 0x80)
                     --end;
+                if (end == base) // not UTF-8, so there is no character to keep whole
+                    end = base + Window;
             }
         }
         if (end <= from && end < size) {

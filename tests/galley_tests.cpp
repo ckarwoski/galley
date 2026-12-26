@@ -1960,6 +1960,16 @@ private slots:
         QCOMPARE(swapped.bytes(), QByteArray("value\tkey\nx\tname\n"));
     }
 
+    void searchGetsThroughWhatIsNotUtf8() {
+        // One line too long to search at once, with no character to cut it at.
+        QByteArray bytes(65 * 1024 * 1024, '\x80');
+        bytes += "two";
+        std::atomic<bool> cancel{false};
+        const SearchResult result = searchText(Text::fromBytes(bytes), {"two", false}, 100, &cancel);
+        QCOMPARE(result.matches.size(), size_t(1));
+        QCOMPARE(result.matches.front().pos, 65 * 1024 * 1024);
+    }
+
     void replacingKeepsLineEndingsWhole() {
         const auto replaced = [](const QByteArray &bytes, const QString &pattern, const QString &with) {
             Text text = Text::fromBytes(bytes);
@@ -3001,6 +3011,69 @@ private slots:
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!question->property("visible").toBool());
         QTRY_VERIFY(editor->hasActiveFocus());
+    }
+
+    void draggingPastTheEdgeEndsWithTheDrag() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        Theme theme(dir.path());
+        App galley(dir.path() + "/state", dir.path() + "/galley.conf", nullptr);
+        QVERIFY(write(dir.path() + "/long", QByteArray("word word word\n").repeated(2000)));
+        QVERIFY(write(dir.path() + "/short", "short\n"));
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        galley.install(engine);
+        galley.workspace.restoreSession();
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        auto *editor = qobject_cast<EditorView *>(item(window->contentItem(), "editor"));
+        Document *brief = galley.workspace.openPath(dir.path() + "/short");
+        galley.workspace.openPath(dir.path() + "/long");
+        QTest::qWait(50);
+        const QPoint inside = editor->mapToScene({120, 60}).toPoint();
+        const QPoint below = editor->mapToScene({120, editor->height() + 10}).toPoint();
+        const auto dragBelow = [&](Qt::KeyboardModifiers modifiers) {
+            const double from = editor->scrollY();
+            QTest::mouseEvent(QTest::MouseMove, window, Qt::LeftButton, modifiers, below);
+            return QTest::qWaitFor([&] { return editor->scrollY() > from; });
+        };
+
+        // Without the mouse, it stops.
+        QTest::mousePress(window, Qt::LeftButton, {}, inside);
+        QVERIFY(dragBelow({}));
+        QVERIFY(window->mouseGrabberItem());
+        window->mouseGrabberItem()->ungrabMouse();
+        const double stopped = editor->scrollY();
+        QTest::qWait(100);
+        QCOMPARE(editor->scrollY(), stopped);
+        QTest::mouseRelease(window, Qt::LeftButton, {}, below);
+
+        // The second click of a double one takes away the caret of the first.
+        editor->setProperty("scrollY", 0);
+        editor->select(Selection::at(0));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, inside);
+        QTest::mousePress(window, Qt::LeftButton, Qt::ControlModifier, inside);
+        QMouseEvent twice(QEvent::MouseButtonDblClick, QPointF(inside), QPointF(inside), QPointF(inside), Qt::LeftButton,
+                          Qt::LeftButton, Qt::ControlModifier);
+        QCoreApplication::sendEvent(window, &twice);
+        QVERIFY(dragBelow(Qt::ControlModifier));
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::ControlModifier, below);
+
+        // Another tab doesn't go on with the selection of this one.
+        editor->setProperty("scrollY", 0);
+        editor->select(Selection::at(0));
+        QTest::mousePress(window, Qt::LeftButton, {}, inside);
+        QVERIFY(dragBelow({}));
+        galley.workspace.openPath(dir.path() + "/short");
+        QCOMPARE(galley.workspace.current(), brief);
+        QTest::qWait(100);
+        QCOMPARE(brief->selection.anchor, 0);
+        QCOMPARE(brief->selection.caret, 0);
+        QTest::mouseRelease(window, Qt::LeftButton, {}, below);
     }
 
     void windowLoadsAndAnswersTheKeyboard() {

@@ -512,6 +512,11 @@ bool Workspace::bringBackDiscarded(const QJsonObject &entry) {
 
 void Workspace::watch() {
     const QStringList files = m_watcher.files();
+    QStringList closed = files;
+    for (const Document *document : std::as_const(m_documents))
+        closed.removeAll(document->path());
+    if (!closed.isEmpty())
+        m_watcher.removePaths(closed);
     for (const Document *document : std::as_const(m_documents))
         if (!document->path().isEmpty() && !files.contains(document->path()) && QFile::exists(document->path()))
             m_watcher.addPath(document->path());

@@ -120,6 +120,7 @@ void EditorView::setDocument(Document *document) {
     m_dragOthers.clear();
     m_typing = false;
     m_dragging = m_mayDragText = false;
+    m_dragScroll.stop();
     m_dropAt = -1;
     m_wantedX.clear();
     m_widest = 0;
@@ -1885,6 +1886,7 @@ void EditorView::mouseDoubleClickEvent(QMouseEvent *event) {
     m_lastTriple = qint64(event->timestamp());
     m_dragUnit = Unit::Word;
     m_dragging = true;
+    m_dragScroll.start(); // taking a caret away stopped it
     // The first click of the two has put a caret there, or taken one away.
     m_dragOthers.clear();
     if (event->modifiers() & Qt::ControlModifier && !columnMode())
@@ -1893,7 +1895,10 @@ void EditorView::mouseDoubleClickEvent(QMouseEvent *event) {
     dragTo(m_dragOrigin);
 }
 
-void EditorView::mouseUngrabEvent() { m_mayDragText = false; }
+void EditorView::mouseUngrabEvent() {
+    m_dragging = m_mayDragText = false;
+    m_dragScroll.stop();
+}
 
 // --- Drag and drop ---
 
