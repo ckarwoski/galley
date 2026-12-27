@@ -85,7 +85,8 @@ Galley colors with TextMate grammars. Put one, as JSON, in `~/.config/galley/gra
 - At most 10,000 matches are selected at once.
 - Texts over 32 MB and lines over 4 KB are not colored.
 - Lines over 8 KB are drawn on a plain grid, without ligatures.
-- In files over 64 MB, a search can't match across the 16 MB pieces it works in, which end at line ends.
+- In files over 64 MB, a search works in pieces of 16 MB, and a match can't go on for more than a few KB past the piece it starts in.
+- A selection across text that runs right to left and text that doesn't is drawn as one block, which may not be over the characters it has.
 - Recovery files in `~/.local/state/galley` hold the text of open documents, readable only by you, until the tab is closed. The undo history of a closed file, with the text it had and what was deleted from it, stays there for 30 days, up to 256 MB in all; it is dropped when the file has changed since, and for files in `/tmp`. The text of a tab closed without saving stays as long, for Ctrl+Shift+T to bring back, with the same limits. For files in `/dev/shm`, or elsewhere in memory under `$XDG_RUNTIME_DIR`, they stay in memory too, and last until you log out.
 - A save replaces the file in one step. Files with hard links, extended attributes or another owner, and those in folders you can't write to, are written in place instead, to stay the same file.
 - Files whose names aren't UTF-8 can't be opened.

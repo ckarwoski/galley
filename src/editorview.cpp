@@ -44,10 +44,89 @@ QByteArray fromMime(const QMimeData *mime) {
     return bytes.replace("\r\n", "\n");
 }
 
-int kindOf(uchar c) {
-    if (c == ' ' || c == '\t' || c == '\n' || c == '\r')
+// What a character is to the moves by word: 0 for space, 1 for what words are
+// made of, 2 for the rest, and Joins for what belongs to the one before it.
+constexpr int Joins = -1;
+int kindOf(const QByteArray &bytes, qsizetype at, qsizetype *length) {
+    const uchar c = uchar(bytes[at]);
+    *length = 1;
+    if (c < 0x80)
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r' ? 0 : isalnum(c) || c == '_' ? 1 : 2;
+    const int size = c >= 0xf0 ? 4 : c >= 0xe0 ? 3 : 2;
+    if (c < 0xc2 || c > 0xf4 || at + size > bytes.size())
+        return 1;
+    char32_t code = c & (0x7f >> size);
+    for (int i = 1; i < size; ++i) {
+        const uchar next = uchar(bytes[at + i]);
+        if ((next & 0xc0) != 0x80)
+            return 1;
+        code = code << 6 | (next & 0x3f);
+    }
+    if (code > 0x10ffff)
+        return 1;
+    *length = size;
+    switch (QChar::category(code)) {
+    case QChar::Separator_Space:
+    case QChar::Separator_Line:
+    case QChar::Separator_Paragraph:
         return 0;
-    return isalnum(c) || c == '_' || c >= 0x80 ? 1 : 2;
+    case QChar::Mark_NonSpacing:
+    case QChar::Mark_SpacingCombining:
+    case QChar::Mark_Enclosing:
+    case QChar::Other_Format:
+        return Joins;
+    case QChar::Punctuation_Dash:
+    case QChar::Punctuation_Open:
+    case QChar::Punctuation_Close:
+    case QChar::Punctuation_InitialQuote:
+    case QChar::Punctuation_FinalQuote:
+    case QChar::Punctuation_Other:
+    case QChar::Symbol_Math:
+    case QChar::Symbol_Currency:
+    case QChar::Symbol_Modifier:
+    case QChar::Symbol_Other:
+        return code >= 0x1f3fb && code <= 0x1f3ff ? Joins : 2; // skin tones
+    default:
+        return 1;
+    }
+}
+
+// The end of what is of this kind from here on.
+qsizetype skip(const QByteArray &bytes, qsizetype at, int kind) {
+    for (qsizetype length; at < bytes.size(); at += length)
+        if (const int here = kindOf(bytes, at, &length); here != kind && here != Joins)
+            break;
+    return at;
+}
+
+// Where the character that ends here starts, with what it is.
+qsizetype before(const QByteArray &bytes, qsizetype end, int *kind) {
+    qsizetype at = end;
+    do {
+        const qsizetype to = at--;
+        while (at > 0 && to - at < 4 && (uchar(bytes[at]) & 0xc0) == 0x80)
+            --at;
+        qsizetype length;
+        *kind = kindOf(bytes, at, &length);
+        if (length != to - at) { // not UTF-8
+            at = to - 1;
+            *kind = 1;
+        }
+    } while (*kind == Joins && at > 0);
+    if (*kind == Joins)
+        *kind = 1;
+    return at;
+}
+
+qsizetype skipBack(const QByteArray &bytes, qsizetype end, int kind) {
+    while (end > 0) {
+        int here;
+        const qsizetype at = before(bytes, end, &here);
+        if (here != kind)
+            break;
+        end = at;
+    }
+    return end;
 }
 
 qint64 cellsIn(const QByteArray &bytes, const std::shared_ptr<ShapedLine> &shaped, double cell) {
@@ -607,43 +686,40 @@ qint64 EditorView::previousPos(qint64 pos) const {
 
 qint64 EditorView::nextWord(qint64 pos) const {
     const QByteArray ahead = text().read(pos, 64 * 1024);
-    qsizetype i = 0;
-    while (i < ahead.size() && kindOf(uchar(ahead[i])) == 0)
-        ++i;
-    if (i < ahead.size()) {
-        const int kind = kindOf(uchar(ahead[i]));
-        while (i < ahead.size() && kindOf(uchar(ahead[i])) == kind)
-            ++i;
-    }
-    return pos + i;
+    const qsizetype i = skip(ahead, 0, 0);
+    if (i == ahead.size())
+        return pos + i;
+    qsizetype length;
+    const int kind = kindOf(ahead, i, &length);
+    return pos + skip(ahead, i, kind == Joins ? 1 : kind);
 }
 
 qint64 EditorView::previousWord(qint64 pos) const {
     const qint64 from = std::max<qint64>(0, pos - 64 * 1024);
     const QByteArray behind = text().read(from, pos - from);
-    qsizetype i = behind.size();
-    while (i > 0 && kindOf(uchar(behind[i - 1])) == 0)
-        --i;
-    if (i > 0) {
-        const int kind = kindOf(uchar(behind[i - 1]));
-        while (i > 0 && kindOf(uchar(behind[i - 1])) == kind)
-            --i;
-    }
-    return from + i;
+    const qsizetype i = skipBack(behind, behind.size(), 0);
+    if (i == 0)
+        return from;
+    int kind;
+    before(behind, i, &kind);
+    return from + skipBack(behind, i, kind);
 }
 
 Range EditorView::wordAt(qint64 pos) const {
     const Line here = line(text().lineOf(pos));
     if (here.start == here.end)
         return {pos, pos};
-    const qint64 probe = std::min(pos, here.end - 1);
-    const int kind = kindOf(uchar(text().at(probe)));
-    qint64 from = probe, to = probe;
-    while (from > here.start && probe - from < 65536 && kindOf(uchar(text().at(from - 1))) == kind)
-        --from;
-    while (to < here.end && to - probe < 65536 && kindOf(uchar(text().at(to))) == kind)
-        ++to;
-    return {from, to};
+    // The character after it, or the last one of the line.
+    const qint64 probe = pos < here.end ? pos : std::max(here.start, previousPos(here.end));
+    const qint64 first = std::max(here.start, probe - 65536);
+    const QByteArray behind = text().read(first, probe - first), ahead = text().read(probe, std::min<qint64>(here.end - probe, 65536));
+    qsizetype length;
+    int kind = kindOf(ahead, 0, &length);
+    if (kind == Joins && behind.isEmpty())
+        kind = 1;
+    else if (kind == Joins)
+        before(behind, behind.size(), &kind);
+    return {first + skipBack(behind, behind.size(), kind), probe + skip(ahead, 0, kind)};
 }
 
 // --- Selection ---
@@ -1103,17 +1179,42 @@ void EditorView::replaceSelectionOrAll(const QByteArray &with) {
     if (!m_document)
         return;
     const Selection s = m_document->selection;
-    if (multiple() || (s.column && hasSelection())) {
+    if (multiple()) {
+        // Each gets as many lines as it had, so a selection of several lines
+        // stays one, and none where there are no more.
+        const std::vector<Range> ranges = selectedRanges();
+        std::vector<qsizetype> had;
+        for (const Range &range : ranges)
+            had.push_back(text().lineOf(range.to()) - text().lineOf(range.from()) + 1);
+        const qsizetype lines = std::accumulate(had.begin(), had.end(), qsizetype(0));
+        QList<QByteArray> parts = with.split('\n');
+        // The newline that tools end with, unless it ends a line of its own.
+        if (parts.size() > lines && parts.last().isEmpty())
+            parts.removeLast();
+        // More lines than there were: nothing of a text is dropped, but of a
+        // list for single lines what is left over is.
+        if (parts.size() > lines && lines > qsizetype(ranges.size()))
+            had.back() += parts.size() - lines;
+        QList<QByteArray> pieces;
+        qsizetype next = 0;
+        for (const qsizetype count : had) {
+            QByteArray piece = parts.mid(next, count).join('\n');
+            if (piece.endsWith('\r'))
+                piece.chop(1);
+            pieces << piece;
+            next += count;
+        }
+        insertEach(pieces, true);
+        return;
+    }
+    if (s.column && hasSelection()) {
         QList<QByteArray> parts = with.split('\n');
         if (parts.size() > 1 && parts.last().isEmpty())
             parts.removeLast();
         for (QByteArray &part : parts)
             if (part.endsWith('\r'))
                 part.chop(1);
-        if (s.column)
-            replaceRows(parts);
-        else
-            insertEach(parts, true);
+        replaceRows(parts);
         return;
     }
     if (hasSelection()) {

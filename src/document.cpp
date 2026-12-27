@@ -1046,7 +1046,7 @@ void Document::save(const QString &path, bool overwriteChanges) {
 }
 
 void Document::checkDisk() {
-    if (m_path.isEmpty() || m_loading || m_saving || m_locked || m_conflict)
+    if (m_path.isEmpty() || m_loading || m_saving || m_locked)
         return;
     const DiskStamp now = DiskStamp::of(m_path);
     if (now == m_stamp)
@@ -1059,6 +1059,8 @@ void Document::checkDisk() {
     }
     if (now.size < 0) {
         // Deleted under us: this is the only copy now.
+        if (std::exchange(m_conflict, false))
+            emit stateChanged();
         if (m_everSaved) {
             m_everSaved = false;
             m_stamp = now;
@@ -1076,11 +1078,28 @@ void Document::checkDisk() {
             m_stamp = now;
             m_saved = text();
             m_everSaved = true;
+            m_conflict = false;
             recordSaved();
             updateDirty();
+            emit stateChanged();
             return;
         }
     }
+    if (m_dirty && m_everSaved && now.size == m_saved.size() && now.size <= LargeFile) {
+        // Written again, or changed and changed back, as when git goes to
+        // another branch and returns: these edits still fit it.
+        QFile file(m_path);
+        if (file.open(QIODevice::ReadOnly) && file.readAll() == m_saved.bytes()) {
+            m_stamp = now;
+            m_conflict = false;
+            if (m_journalFd >= 0)
+                record(payload(Stamp, m_path, now));
+            emit stateChanged();
+            return;
+        }
+    }
+    if (m_conflict)
+        return;
     if (m_dirty) {
         m_conflict = true;
         emit stateChanged();

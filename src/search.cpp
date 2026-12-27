@@ -10,6 +10,7 @@ namespace {
 
 constexpr qint64 WholeText = 64 * 1024 * 1024;
 constexpr qint64 Window = 16 * 1024 * 1024;
+constexpr qint64 Around = 4 * 1024; // what a match in a window sees beside it
 
 struct CodeDeleter {
     void operator()(pcre2_code *code) const { pcre2_code_free(code); }
@@ -19,8 +20,35 @@ struct DataDeleter {
 };
 using Code = std::unique_ptr<pcre2_code, CodeDeleter>;
 
-Code compile(const SearchQuery &query, QString *error) {
+// The pattern for text that goes on after what PCRE is shown: its end isn't
+// the end that \z and \Z mean, so they are replaced by what never matches.
+QByteArray withoutEnd(const QByteArray &pattern) {
+    QByteArray out;
+    for (qsizetype i = 0; i < pattern.size(); ++i) {
+        if (pattern[i] != '\\' || i + 1 == pattern.size()) {
+            out += pattern[i];
+            continue;
+        }
+        const char next = pattern[++i];
+        if (next == 'Q') { // literal up to \E
+            const qsizetype end = pattern.indexOf("\\E", i);
+            const qsizetype to = end < 0 ? pattern.size() : end + 2;
+            out += pattern.mid(i - 1, to - i + 1);
+            i = to - 1;
+        } else if (next == 'z' || next == 'Z') {
+            out += "(?!)";
+        } else {
+            out += '\\';
+            out += next;
+        }
+    }
+    return out;
+}
+
+Code compile(const SearchQuery &query, QString *error, bool goesOn = false) {
     QByteArray pattern = query.pattern.toUtf8();
+    if (query.regex && goesOn)
+        pattern = withoutEnd(pattern);
     if (!query.regex) {
         pattern.replace("\\E", "\\E\\\\E\\Q");
         pattern = "\\Q" + pattern + "\\E";
@@ -49,61 +77,87 @@ Code compile(const SearchQuery &query, QString *error) {
 
 using Visit = std::function<bool(qint64 base, const QByteArray &subject, const PCRE2_SIZE *groups, int count)>;
 
-void eachMatch(const Text &text, qint64 from, const pcre2_code *code, const std::atomic<bool> *cancel, QString *error,
-               const Visit &visit) {
-    std::unique_ptr<pcre2_match_data, DataDeleter> data(pcre2_match_data_create_from_pattern(code, nullptr));
+void eachMatch(const Text &text, const SearchQuery &query, qint64 from, const pcre2_code *whole,
+               const std::atomic<bool> *cancel, QString *error, const Visit &visit) {
+    std::unique_ptr<pcre2_match_data, DataDeleter> data(pcre2_match_data_create_from_pattern(whole, nullptr));
     const qint64 size = text.size();
+    const auto continues = [&](qint64 pos) { return (text.at(pos) & 0xC0) == 0x80; };
+    Code part;
     qint64 base = 0;
     do {
-        qint64 end = size;
-        if (size > WholeText && base + Window < size) {
-            end = text.lineStart(text.lineOf(base + Window));
-            if (end <= base) { // one enormous line
-                end = base + Window;
-                while (end > base && (text.at(end) & 0xC0) == 0x80)
-                    --end;
-                if (end == base) // not UTF-8, so there is no character to keep whole
+        // Matches that start in [base, end) are looked for in [first, last).
+        qint64 end = size, first = 0, last = size;
+        if (size > WholeText) {
+            if (base + Window < size) {
+                end = text.lineStart(text.lineOf(base + Window));
+                if (end <= base) { // one enormous line
                     end = base + Window;
+                    while (end > base && continues(end))
+                        --end;
+                    if (end == base) // not UTF-8, so there is no character to keep whole
+                        end = base + Window;
+                }
+            }
+            if (end <= from && end < size) {
+                base = end;
+                continue;
+            }
+            first = std::max<qint64>(0, base - Around);
+            while (first < base && continues(first))
+                ++first;
+            if (end + Around < size) {
+                last = text.lineStart(text.lineOf(end + Around));
+                if (last <= end) {
+                    last = end + Around;
+                    while (last > end && continues(last))
+                        --last;
+                    if (last == end)
+                        last = end + Around;
+                }
             }
         }
-        if (end <= from && end < size) {
-            base = end;
-            continue;
+        if (last < size && !part) {
+            QString ignored; // the pattern as it was is as good as it gets then
+            part = compile(query, &ignored, true);
         }
-        const QByteArray subject = text.read(base, end - base);
-        PCRE2_SIZE at = PCRE2_SIZE(std::max<qint64>(0, from - base));
-        uint32_t options = 0;
+        const pcre2_code *code = last < size && part ? part.get() : whole;
+        const uint32_t always = last < size ? PCRE2_NOTEOL : 0;
+        const QByteArray subject = text.read(first, last - first);
+        PCRE2_SIZE at = PCRE2_SIZE(std::max(base, from) - first);
+        bool wasEmpty = false;
         for (;;) {
             if (cancel && cancel->load(std::memory_order_relaxed))
                 return;
-            const int count = pcre2_match(code, reinterpret_cast<PCRE2_SPTR>(subject.constData()), size_t(subject.size()),
-                                          at, options, data.get(), nullptr);
-            if (count < 0 && count != PCRE2_ERROR_NOMATCH) {
+            // Not PCRE2_ANCHORED: with it PCRE goes without its compiled code,
+            // and over all of the text each time.
+            const int count = pcre2_match(code, reinterpret_cast<PCRE2_SPTR>(subject.constData()), size_t(subject.size()), at,
+                                          always | (wasEmpty ? PCRE2_NOTEMPTY_ATSTART : 0), data.get(), nullptr);
+            if (count == PCRE2_ERROR_NOMATCH)
+                break;
+            if (count < 0) {
                 char message[256];
                 pcre2_get_error_message(count, reinterpret_cast<PCRE2_UCHAR *>(message), sizeof message);
                 *error = QString::fromUtf8(message);
                 return;
             }
-            if (count == PCRE2_ERROR_NOMATCH) {
-                if (options == 0 || at >= size_t(subject.size()))
-                    break;
-                // Nothing but an empty match here: step over one character.
-                // \r\n is one: between its halves $ and ^ would match again.
-                const bool crlf = subject[qsizetype(at)] == '\r' && at + 1 < size_t(subject.size()) && subject[qsizetype(at) + 1] == '\n';
-                at += crlf ? 2 : 1;
-                while (at < size_t(subject.size()) && (subject[qsizetype(at)] & 0xC0) == 0x80)
-                    ++at;
-                options = 0;
+            const PCRE2_SIZE *groups = pcre2_get_ovector_pointer(data.get());
+            // \r\n is one: between its halves $ and ^ would match again.
+            if (wasEmpty && groups[0] == at + 1 && groups[0] < size_t(subject.size()) && subject[qsizetype(at)] == '\r'
+                && subject[qsizetype(at) + 1] == '\n') {
+                at += 2;
+                wasEmpty = false;
                 continue;
             }
-            const PCRE2_SIZE *groups = pcre2_get_ovector_pointer(data.get());
             // \K in a lookahead can end a match before it starts.
             if (groups[1] < groups[0])
                 break;
-            if (!visit(base, subject, groups, count))
+            if (end < size && first + qint64(groups[0]) >= end) // the next window's
+                break;
+            if (!visit(first, subject, groups, count))
                 return;
-            options = groups[0] == groups[1] ? PCRE2_NOTEMPTY_ATSTART | PCRE2_ANCHORED : 0;
+            wasEmpty = groups[0] == groups[1];
             at = groups[1];
+            from = first + qint64(at);
         }
         base = end;
     } while (base < size);
@@ -112,15 +166,21 @@ void eachMatch(const Text &text, qint64 from, const pcre2_code *code, const std:
 // Asked about matches from the first to the last.
 class Within {
 public:
-    explicit Within(const std::vector<Range> *ranges) : m_ranges(ranges) {}
+    Within(const Text &text, const std::vector<Range> *ranges) : m_text(text), m_ranges(ranges) {}
     bool has(qint64 from, qint64 to) {
-        while (!over() && m_ranges && (*m_ranges)[m_next].to() < to)
+        while (!over() && m_ranges && ((*m_ranges)[m_next].to() < to || beginsNext((*m_ranges)[m_next], from, to)))
             ++m_next;
         return !over() && (!m_ranges || (*m_ranges)[m_next].from() <= from);
     }
     bool over() const { return m_ranges && m_next >= m_ranges->size(); }
 
 private:
+    // An empty match where a range of whole lines ends is in the line after.
+    bool beginsNext(const Range &range, qint64 from, qint64 to) const {
+        return from == to && to == range.to() && !range.empty() && m_text.at(to - 1) == '\n';
+    }
+
+    const Text &m_text;
     const std::vector<Range> *m_ranges;
     size_t m_next = 0;
 };
@@ -171,10 +231,10 @@ SearchResult searchText(const Text &text, const SearchQuery &query, qint64 limit
     const Code code = compile(query, &result.error);
     if (!code)
         return result;
-    Within limits(within);
+    Within limits(text, within);
     if (within)
         from = std::max(from, text.lineStart(text.lineOf(within->front().from())));
-    eachMatch(text, from, code.get(), cancel, &result.error, [&](qint64 base, const QByteArray &, const PCRE2_SIZE *groups, int) {
+    eachMatch(text, query, from, code.get(), cancel, &result.error, [&](qint64 base, const QByteArray &, const PCRE2_SIZE *groups, int) {
         if (!limits.has(base + qint64(groups[0]), base + qint64(groups[1])))
             return !limits.over();
         if (qint64(result.matches.size()) >= limit) {
@@ -197,8 +257,8 @@ std::vector<Edit> replaceEdits(const Text &text, const SearchQuery &query, const
     if (within && !within->empty()) // from where searchText() starts, to find the same
         from = std::max(from, text.lineStart(text.lineOf(within->front().from())));
     const QByteArray with = replacement.toUtf8();
-    Within limits(within);
-    eachMatch(text, from, code.get(), cancel, error, [&](qint64 base, const QByteArray &subject, const PCRE2_SIZE *groups, int count) {
+    Within limits(text, within);
+    eachMatch(text, query, from, code.get(), cancel, error, [&](qint64 base, const QByteArray &subject, const PCRE2_SIZE *groups, int count) {
         const qint64 pos = base + qint64(groups[0]), length = qint64(groups[1] - groups[0]);
         if (pos + length > to)
             return false;

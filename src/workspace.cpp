@@ -68,6 +68,11 @@ Workspace::Workspace(const QString &stateFolder, FilePicker *picker, QObject *pa
     m_checkDisk.setInterval(150);
     connect(&m_checkDisk, &QTimer::timeout, this, &Workspace::checkDisk);
     connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, [this] { m_checkDisk.start(); });
+    // A busy folder doesn't put it off forever.
+    connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this] {
+        if (!m_checkDisk.isActive())
+            m_checkDisk.start();
+    });
     if (m_picker) {
         connect(m_picker, &FilePicker::openSelected, this, [this](const QStringList &paths) {
             for (const QString &path : paths)
@@ -533,6 +538,20 @@ void Workspace::watch() {
     for (const Document *document : std::as_const(m_documents))
         if (!document->path().isEmpty() && !files.contains(document->path()) && QFile::exists(document->path()))
             m_watcher.addPath(document->path());
+    // A file that isn't there can't be watched, but its folder can, for when
+    // it is again: a log that is rotated is away for a moment.
+    QStringList away;
+    for (const Document *document : std::as_const(m_documents))
+        if (!document->path().isEmpty() && !QFile::exists(document->path()))
+            if (const QString folder = QFileInfo(document->path()).absolutePath(); !away.contains(folder) && QFile::exists(folder))
+                away << folder;
+    const QStringList folders = m_watcher.directories();
+    for (const QString &folder : folders)
+        if (!away.contains(folder))
+            m_watcher.removePath(folder);
+    for (const QString &folder : std::as_const(away))
+        if (!folders.contains(folder) && m_watcher.addPath(folder))
+            m_checkDisk.start(); // it may have come back just before
 }
 
 void Workspace::checkDisk() {

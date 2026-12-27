@@ -50,25 +50,42 @@ int cellsOf(char32_t code) {
     default:
         break;
     }
-    static const char32_t wide[][2] = {{0x1100, 0x115f}, {0x231a, 0x231b}, {0x2e80, 0x303e}, {0x3041, 0xa4cf}, {0xa960, 0xa97f},
+    static const char32_t wide[][2] = {{0x1100, 0x115f}, {0x231a, 0x231b}, {0x2329, 0x232a}, {0x23e9, 0x23ec},
+                                       {0x23f0, 0x23f0}, {0x23f3, 0x23f3}, {0x25fd, 0x25fe}, {0x2614, 0x2615}, {0x2648, 0x2653},
+                                       {0x267f, 0x267f}, {0x2693, 0x2693}, {0x26a1, 0x26a1}, {0x26aa, 0x26ab}, {0x26bd, 0x26be},
+                                       {0x26c4, 0x26c5}, {0x26ce, 0x26ce}, {0x26d4, 0x26d4}, {0x26ea, 0x26ea}, {0x26f2, 0x26f3},
+                                       {0x26f5, 0x26f5}, {0x26fa, 0x26fa}, {0x26fd, 0x26fd}, {0x2705, 0x2705}, {0x270a, 0x270b},
+                                       {0x2728, 0x2728}, {0x274c, 0x274c}, {0x274e, 0x274e}, {0x2753, 0x2755}, {0x2757, 0x2757},
+                                       {0x2795, 0x2797}, {0x27b0, 0x27b0}, {0x27bf, 0x27bf}, {0x2b1b, 0x2b1c}, {0x2b50, 0x2b50},
+                                       {0x2b55, 0x2b55}, {0x2e80, 0x303e}, {0x3041, 0xa4cf}, {0xa960, 0xa97f},
                                        {0xac00, 0xd7a3}, {0xf900, 0xfaff}, {0xfe30, 0xfe6f}, {0xff01, 0xff60}, {0xffe0, 0xffe6},
-                                       {0x1f300, 0x1f64f}, {0x1f680, 0x1f6ff}, {0x1f900, 0x1f9ff}, {0x1fa70, 0x1faff}, {0x20000, 0x3fffd}};
+                                       {0x1f004, 0x1f004}, {0x1f0cf, 0x1f0cf}, {0x1f18e, 0x1f18e}, {0x1f191, 0x1f19a}, {0x1f200, 0x1f265},
+                                       {0x1f300, 0x1f64f}, {0x1f680, 0x1f6ff}, {0x1f7e0, 0x1f7f0}, {0x1f900, 0x1f9ff}, {0x1fa70, 0x1faff}, {0x20000, 0x3fffd}};
     for (const auto &[first, last] : wide)
         if (code >= first && code <= last)
             return 2;
     return 1;
 }
 
+// The regional indicators that flags are spelled with.
+bool letter(char32_t code) { return code >= 0x1f1e6 && code <= 0x1f1ff; }
+
 } // namespace
 
 std::vector<int> wrapLine(const QByteArray &line, int columns, int tabSize) {
     std::vector<int> starts{0};
     int start = 0, cells = 0, space = -1; // where a row could begin
-    bool joins = false;
+    bool joins = false, flag = false; // whether the next one belongs to this one
     for (int at = 0, length; at < line.size();) {
         const char32_t code = decode(line, at, &length);
         const bool blank = code == ' ' || code == '\t';
-        const int width = joins ? 0 : code == '\t' ? tabSize - cells % tabSize : cellsOf(code);
+        int width = joins || flag ? 0 : code == '\t' ? tabSize - cells % tabSize : cellsOf(code);
+        // Two letters make a flag, and U+FE0F an emoji of what is before it.
+        int more = 0;
+        const char32_t next = at + length < line.size() ? decode(line, at + length, &more) : 0;
+        const bool opens = !flag && letter(code) && letter(next);
+        if (width == 1 && (opens || next == 0xfe0f))
+            width = 2;
         // The space after a word that just fits stays with it.
         if (width > 0 && at > start && cells + width > columns && !(blank && cells <= columns)) {
             start = space > start ? space : at;
@@ -76,12 +93,13 @@ std::vector<int> wrapLine(const QByteArray &line, int columns, int tabSize) {
             at = start;
             cells = 0;
             space = -1;
-            joins = false;
+            joins = flag = false;
             continue;
         }
         cells += width;
         at += length;
         joins = code == 0x200d;
+        flag = opens;
         if (blank)
             space = at;
     }

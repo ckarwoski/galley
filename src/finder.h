@@ -23,6 +23,7 @@ class Finder : public QObject {
     // Only looks in what was selected when this was turned on.
     Q_PROPERTY(bool inSelection READ inSelection WRITE setInSelection NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY resultChanged)
+    Q_PROPERTY(bool replacing READ replacing NOTIFY resultChanged)
     Q_PROPERTY(int count READ count NOTIFY resultChanged)
     Q_PROPERTY(bool more READ more NOTIFY resultChanged)
     Q_PROPERTY(int position READ position NOTIFY resultChanged)
@@ -45,6 +46,7 @@ public:
     bool inSelection() const { return !m_scope.empty(); }
     void setInSelection(bool v);
     bool busy() const { return m_busy; }
+    bool replacing() const { return m_replacing != nullptr; }
     int count() const { return m_matches ? int(m_matches->size()) : 0; }
     bool more() const { return m_more; }
     // Which match is selected, from 1; 0 when none is.
@@ -56,6 +58,8 @@ public:
     // Turns every match into a selection, once the search is done.
     Q_INVOKABLE void selectAll();
     Q_INVOKABLE void replaceAll();
+    // Leaves the text as it was.
+    Q_INVOKABLE void cancelReplacing();
     // Takes a selection on one line as the pattern.
     Q_INVOKABLE void useSelection();
 
@@ -83,6 +87,7 @@ private:
     QString m_error;
     std::shared_ptr<const std::vector<Match>> m_matches;
     std::shared_ptr<std::atomic<bool>> m_cancel;
+    std::shared_ptr<std::atomic<bool>> m_replacing; // cancels it; null when nothing is being replaced
     QTimer m_later;
     qint64 m_from = 0; // where searching as you type starts from
 };

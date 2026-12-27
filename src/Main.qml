@@ -154,8 +154,9 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+0"; onActivated: settings.zoom(0) }
     Shortcut { sequence: "F1"; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequences: ["Ctrl+?", "Ctrl+Shift+/"]; onActivated: help.opened ? help.close() : help.open() }
-    Shortcut { sequence: "Escape"; enabled: win.bar !== "" && !commandFilter.running; onActivated: win.closeBar() }
+    Shortcut { sequence: "Escape"; enabled: win.bar !== "" && !commandFilter.running && !finder.replacing; onActivated: win.closeBar() }
     Shortcut { sequence: "Escape"; enabled: commandFilter.running; onActivated: commandFilter.cancel() }
+    Shortcut { sequence: "Escape"; enabled: finder.replacing && !commandFilter.running; onActivated: finder.cancelReplacing() }
     Instantiator {
         model: 9
         delegate: Shortcut {
@@ -514,7 +515,8 @@ ApplicationWindow {
                             font.pixelSize: win.px(13)
                             color: finder.error !== "" ? (theme.colors.red || theme.foreground)
                                  : win.replaced >= 0 ? theme.foreground : win.dim
-                            text: finder.error !== "" ? finder.error
+                            text: finder.replacing ? qsTr("Replacing… Esc cancels")
+                                : finder.error !== "" ? finder.error
                                 : win.replaced >= 0 ? qsTr("%Ln replaced", "", win.replaced)
                                 : finder.pattern === "" ? ""
                                 : finder.busy ? qsTr("Searching…")

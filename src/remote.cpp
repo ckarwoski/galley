@@ -77,6 +77,10 @@ void Remote::handle(QLocalSocket *client, const QByteArray &line) {
 Remote::File Remote::parseFile(const QString &argument, const QString &folder) {
     const auto absolute = [&](const QString &path) { return QDir::isAbsolutePath(path) ? path : folder + "/" + path; };
     if (!QFileInfo::exists(absolute(argument))) {
+        // A file whose own name ends in a number comes first.
+        static const QRegularExpression lineOnly("^(.+):(\\d+):?$");
+        if (const auto match = lineOnly.match(argument); match.hasMatch() && QFileInfo::exists(absolute(match.captured(1))))
+            return {plainPath(absolute(match.captured(1))), match.captured(2).toLongLong()};
         static const QRegularExpression withLine("^(.+?):(\\d+)(?::\\d+)?:?$");
         const auto match = withLine.match(argument);
         if (match.hasMatch())

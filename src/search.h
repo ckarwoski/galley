@@ -23,8 +23,8 @@ struct SearchResult {
 };
 
 // Both only read the text they are given, so they run on any thread. In a
-// text over 64 MB a match can't span the 16 MB windows it is searched in,
-// which end at line ends. Given ranges to stay within, which are in order, a
+// text over 64 MB a match can't go on for more than some 4 KB past the 16 MB
+// window it starts in. Given ranges to stay within, which are in order, a
 // match has to fit in one of them.
 SearchResult searchText(const Text &text, const SearchQuery &query, qint64 limit, const std::atomic<bool> *cancel = nullptr,
                         qint64 from = 0, const std::vector<Range> *within = nullptr);

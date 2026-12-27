@@ -721,6 +721,77 @@ private slots:
         QCOMPARE(read(path), QByteArray("old\n"));
     }
 
+    void aFileChangedBackIsNoConflict() {
+        Editing e("old\n");
+        const QString path = e.dir.path() + "/file";
+        e.document.apply({{0, 0, "mine "}}, Selection::at(0));
+        QVERIFY(write(path, "theirs, longer\n"));
+        e.document.checkDisk();
+        QVERIFY(e.document.conflict());
+        QVERIFY(write(path, "old\n"));
+        e.document.checkDisk();
+        QVERIFY(!e.document.conflict());
+        QVERIFY(e.document.dirty());
+        QCOMPARE(e.text(), QByteArray("mine old\n"));
+        QSignalSpy saved(&e.document, &Document::saved);
+        e.document.save(); // and without a question
+        QVERIFY(saved.wait());
+        QCOMPARE(read(path), QByteArray("mine old\n"));
+        // Another change is one again.
+        e.document.apply({{0, 0, "all "}}, Selection::at(0));
+        QVERIFY(write(path, "other\n"));
+        e.document.checkDisk();
+        QVERIFY(e.document.conflict());
+    }
+
+    void aFileThatWasAwayIsNoticed() {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/log";
+        QVERIFY(write(path, "old\n"));
+        Workspace workspace(dir.path() + "/state");
+        workspace.restoreSession();
+        Document *document = workspace.openPath(path);
+        QVERIFY(QFile::rename(path, path + ".1"));
+        QTRY_VERIFY(document->dirty()); // the only copy now
+        QTest::qWait(400);
+        QVERIFY(write(path, "new, and longer\n"));
+        QTRY_VERIFY(document->conflict());
+        document->loadTheirs();
+        QCOMPARE(document->text().bytes(), QByteArray("new, and longer\n"));
+        QVERIFY(write(path, "and it is watched again\n"));
+        QTRY_COMPARE(document->text().bytes(), QByteArray("and it is watched again\n"));
+    }
+
+    void wordsEndAtAnyPunctuation() {
+        const auto steps = [](const QByteArray &text) {
+            Editing e(text);
+            QByteArrayList ahead, back;
+            for (qint64 at = 0; at < text.size();) {
+                e.key(Qt::Key_Right, Qt::ControlModifier);
+                const qint64 to = e.document.selection.caret;
+                ahead << text.mid(at, to - at);
+                if (to <= at)
+                    break;
+                at = to;
+            }
+            for (qint64 at = text.size(); at > 0;) {
+                e.key(Qt::Key_Left, Qt::ControlModifier);
+                const qint64 to = e.document.selection.caret;
+                back.prepend(text.mid(to, at - to));
+                if (to >= at)
+                    break;
+                at = to;
+            }
+            return QList<QByteArrayList>{ahead, back};
+        };
+        QCOMPARE(steps("“hello”—world… next"), QList<QByteArrayList>({{"“", "hello", "”—", "world", "…", " next"},
+                                                                     {"“", "hello", "”—", "world", "… ", "next"}}));
+        QCOMPARE(steps("中文，日本。x"), QList<QByteArrayList>(2, {"中文", "，", "日本", "。", "x"}));
+        QCOMPARE(steps("cafe\u0301\u00a0👩‍👩‍👧❤️ok"),
+                 QList<QByteArrayList>({{"cafe\u0301", "\u00a0👩‍👩‍👧❤️", "ok"}, {"cafe\u0301\u00a0", "👩‍👩‍👧❤️", "ok"}}));
+        QCOMPARE(steps("a\x80\xff" "b c"), QList<QByteArrayList>({{"a\x80\xff" "b", " c"}, {"a\x80\xff" "b ", "c"}}));
+    }
+
     void loadingFromDiskWaitsForTheCommand() {
         Editing e("old\n");
         const QString path = e.dir.path() + "/file";
@@ -1484,6 +1555,31 @@ private slots:
         filter.run(&e.view, "sort");
         QVERIFY(done.wait());
         QCOMPARE(e.text(), QByteArray("a b\nc\n"));
+        const auto filtered = [&](const QByteArray &text, std::vector<Range> ranges, const char *command) {
+            Editing with(text);
+            Filter filter(with.dir.path() + "/commands");
+            QSignalSpy done(&filter, &Filter::done);
+            with.view.selectAllOf(ranges);
+            filter.run(&with.view, command);
+            return done.wait() ? with.text() : QByteArray("failed");
+        };
+        // Empty results stay empty, also at the end.
+        const QByteArray holes = "[1]\n[]\n[3]\n[]\n";
+        const std::vector<Range> inside{{1, 2}, {5, 5}, {8, 9}, {12, 12}};
+        for (const char *same : {"cat", "sed s/x//", "awk '{ print }'"})
+            QCOMPARE(filtered(holes, inside, same), holes);
+        QCOMPARE(filtered(holes, inside, "head -1"), QByteArray("[1]\n[]\n[]\n[]\n"));
+        // Selections of several lines keep them.
+        for (const QByteArray text : {"a\nb\n--\nc\nd\n", "a\r\nb\r\n--\r\nc\r\nd\r\n"}) {
+            const qint64 second = text.indexOf("c");
+            const qint64 line = text.indexOf("b");
+            for (const qint64 ending : {qint64(0), line - 1}) { // without the last line ending, and with it
+                const std::vector<Range> blocks{{0, line + 1 + ending}, {second, second + line + 1 + ending}};
+                QCOMPARE(filtered(text, blocks, "cat"), text);
+                QCOMPARE(filtered(text, blocks, "tr a-z A-Z"), text.toUpper());
+            }
+        }
+        QCOMPARE(filtered("a\nb\n--\nc\nd\n", {{0, 3}, {7, 10}}, "cat; echo; echo e"), QByteArray("a\nb\n--\nc\nd\ne\n"));
         // Numbers for a list, as TextMate's notes put it.
         e.view.selectAllOf({{0, 0}, {4, 4}});
         filter.run(&e.view, "seq 100");
@@ -1594,6 +1690,12 @@ private slots:
         QCOMPARE(wrapLine("a bcdefgh", 4, 4), std::vector<int>({0, 2, 6}));
         QCOMPARE(wrapLine("漢字漢", 4, 4), std::vector<int>({0, 6}));
         QCOMPARE(wrapLine("", 4, 4), std::vector<int>({0}));
+        // Emoji are two wide, and stay whole.
+        QCOMPARE(wrapLine("✅⭐✅", 4, 4), std::vector<int>({0, 6}));
+        QCOMPARE(wrapLine("a❤️❤️", 4, 4), std::vector<int>({0, 7}));
+        QCOMPARE(wrapLine("1️⃣1️⃣1️⃣", 5, 4), std::vector<int>({0, 14}));
+        QCOMPARE(wrapLine("🇫🇷🇩🇪🇫🇷", 5, 4), std::vector<int>({0, 16}));
+        QCOMPARE(wrapLine("🇫🇷🇩🇪", 3, 4), std::vector<int>({0, 8}));
         Editing e(QByteArray("word ").repeated(60) + "\nend\n");
         e.view.setWrap(true);
         const auto y = [&] { return e.view.inputMethodQuery(Qt::ImCursorRectangle).toRectF().y(); };
@@ -1999,6 +2101,13 @@ private slots:
         QCOMPARE(searchText(text, query, 100).matches.size(), size_t(1));
         QCOMPARE(searchText(text, {"^", true}, 100).matches.size(), size_t(2));
         QCOMPARE(searchText(text, {"$", true}, 100).matches.front().pos, 7);
+        // Whole lines selected end before the next one starts.
+        const Text four = Text::fromBytes("a\nb\n\nc\n");
+        const std::vector<Range> two{{0, 4}}, both{{0, 2}, {2, 4}}, part{{0, 3}};
+        QCOMPARE(searchText(four, {"^", true}, 100, nullptr, 0, &two).matches.size(), size_t(2));
+        QCOMPARE(searchText(four, {"$", true}, 100, nullptr, 0, &two).matches.size(), size_t(2));
+        QCOMPARE(searchText(four, {"^", true}, 100, nullptr, 0, &both).matches.size(), size_t(2));
+        QCOMPARE(searchText(four, {"$", true}, 100, nullptr, 0, &part).matches.size(), size_t(2));
         QVERIFY(!searchText(text, {"(", true}, 100).error.isEmpty());
         QCOMPARE(searchText(Text::fromBytes("a\\Eb"), {"\\E", false}, 100).matches.size(), size_t(1));
 
@@ -2018,6 +2127,63 @@ private slots:
         const SearchResult result = searchText(Text::fromBytes(bytes), {"two", false}, 100, &cancel);
         QCOMPARE(result.matches.size(), size_t(1));
         QCOMPARE(result.matches.front().pos, 65 * 1024 * 1024);
+    }
+
+    void aLargeTextIsSearchedAsOne() {
+        // Past 64 MB it is searched in windows, which shouldn't show.
+        const QByteArray line = QByteArray(999, 'x') + "\n";
+        const qint64 lines = 70 * 1024, size = lines * line.size();
+        const Text text = Text::fromBytes(line.repeated(lines));
+        const auto count = [&](const char *pattern) { return qint64(searchText(text, {pattern, true}, 1000000).matches.size()); };
+        QCOMPARE(count("\\n+\\z"), 1);
+        QCOMPARE(count("x\\Z"), 1);
+        QCOMPARE(count("\\Ax"), 1);
+        QCOMPARE(count("^"), lines);
+        QCOMPARE(count("$"), lines + 1); // and the end
+        QCOMPARE(count("(?<!\\n)^"), 1);
+        QCOMPARE(count("x\\nx"), lines - 1); // also where two windows meet
+        QCOMPARE(count("\\Q\\z\\E"), 0);
+        // One line that is cut where it has no end.
+        const Text one = Text::fromBytes(QByteArray(size, 'x'));
+        for (const char *edge : {"^", "$", "\\A", "\\z"})
+            QCOMPARE(searchText(one, {edge, true}, 100).matches.size(), size_t(1));
+    }
+
+    void emptyMatchesAreQuick() {
+        const Text text = Text::fromBytes(QByteArray("some words to a line, and more of them\n").repeated(100000));
+        QElapsedTimer timer;
+        timer.start();
+        QString error;
+        QCOMPARE(replaceEdits(text, {"^", true}, ">", "\n", 0, text.size(), &error).size(), size_t(100000));
+        QVERIFY2(timer.elapsed() < 5000, qPrintable(QString::number(timer.elapsed()))); // it took minutes
+    }
+
+    void replacingCanBeCancelled() {
+        const QByteArray bytes = QByteArray("a line\n").repeated(50000);
+        Editing e(bytes);
+        Finder finder;
+        finder.setView(&e.view);
+        finder.setActive(true);
+        finder.setPattern("a");
+        QTRY_COMPARE(finder.count(), 50000);
+        finder.setProperty("replacement", "b");
+        QSignalSpy replaced(&finder, &Finder::replaced);
+        {
+            const Held held;
+            finder.replaceAll();
+            QVERIFY(finder.replacing());
+            QVERIFY(!e.document.editable());
+            finder.cancelReplacing();
+        }
+        QTRY_VERIFY(!finder.replacing());
+        QVERIFY(e.document.editable());
+        QCOMPARE(e.text(), bytes);
+        QVERIFY(!finder.error().isEmpty());
+        QCOMPARE(replaced.count(), 0);
+        finder.replaceAll(); // and again, to the end
+        QVERIFY(replaced.wait());
+        QCOMPARE(replaced[0][0].toInt(), 50000);
+        QCOMPARE(e.text(), QByteArray("b line\n").repeated(50000));
     }
 
     void replacingKeepsLineEndingsWhole() {
@@ -2193,6 +2359,8 @@ private slots:
         QTemporaryDir dir;
         QVERIFY(write(dir.path() + "/odd:12", ""));
         QCOMPARE(Remote::parseFile("odd:12", dir.path()).line, 0);
+        QCOMPARE(Remote::parseFile("odd:12:3", dir.path()).line, 3);
+        QCOMPARE(Remote::parseFile("odd:12:3", dir.path()).path, dir.path() + "/odd:12");
         QCOMPARE(Remote::parseFile("file.c:12:5", dir.path()).line, 12);
         QCOMPARE(Remote::parseFile("file.c:12", dir.path()).path, dir.path() + "/file.c");
         QCOMPARE(Remote::parseFile("plain", dir.path()).line, 0);
