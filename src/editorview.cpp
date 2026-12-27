@@ -553,13 +553,17 @@ EditorView::Edge EditorView::edgeAt(qint64 number, qint64 cell) const {
         if (plain && at < bytes.size() && uchar(bytes[at]) >= 0x80)
             plain = false;
         if (plain)
-            return {start + at, at == bytes.size() ? std::max<qint64>(0, cell - cells) : 0};
+        {
+            const qint64 missing = at == bytes.size() ? std::max<qint64>(0, cell - cells) : 0;
+            return {start + at, missing, cells + missing};
+        }
     }
     const Line shaped = line(number);
     const qint64 width = cellOf(shaped, shaped.end);
     if (cell >= width)
-        return {shaped.end, cell - width};
-    return {posAt(shaped, double(cell) * m_metrics.cell), 0};
+        return {shaped.end, cell - width, cell};
+    const qint64 pos = posAt(shaped, double(cell) * m_metrics.cell);
+    return {pos, 0, cellOf(shaped, pos)};
 }
 
 EditorView::Rows EditorView::rows() const {
@@ -938,6 +942,7 @@ void EditorView::apply(const std::vector<Edit> &edits, const Selection &after, b
     if (!m_document || !m_document->editable())
         return;
     const bool merge = typed && m_typing;
+    m_wasColumn = m_wasColumn && m_typing;
     m_wantedX.clear();
     m_document->apply(edits, after, merge);
     m_typing = typed;
@@ -1007,8 +1012,10 @@ void EditorView::replaceColumn(const QByteArray &with) {
     const Rows r = rows();
     std::vector<Edit> edits;
     edits.reserve(size_t(r.bottom - r.top + 1));
+    bool even = true;
     for (qint64 number = r.top; number <= r.bottom; ++number) {
         const Edge from = edgeAt(number, r.left), to = edgeAt(number, r.right);
+        even = even && from.cell == r.left;
         const QByteArray bytes = with.isEmpty() ? with : QByteArray(from.missing, ' ') + with;
         if (to.pos > from.pos || !bytes.isEmpty())
             edits.push_back({from.pos, to.pos - from.pos, bytes});
@@ -1017,6 +1024,13 @@ void EditorView::replaceColumn(const QByteArray &with) {
     Selection after = m_document->selection;
     after.anchorCell = after.caretCell = cell;
     const bool typed = r.left == r.right;
+    // In a row where the edge is in a tab or a wide character, the text goes
+    // beside it. No one cell is after it in every row then, but carets are.
+    if (!even && !with.isEmpty() && qint64(edits.size()) <= MostCarets) {
+        applyEach(std::move(edits), typed);
+        m_typing = m_wasColumn = true;
+        return;
+    }
     if (edits.empty()) {
         setSelection(columnSelection(after.anchorLine, cell, after.caretLine, cell));
         return;
@@ -1137,15 +1151,35 @@ void EditorView::erase(bool forward, bool word) {
         // Going back the caret lands where the character was: a tab or a wide
         // one is more than a cell. Where the rows differ, the nearest wins.
         qint64 cell = forward ? r.left : -1;
+        bool even = true;
+        std::vector<Edit> each; // for carets, when text follows where the rows differ
+        qint64 common = -1;
         for (qint64 number = r.top; number <= r.bottom; ++number) {
             const Edge here = edgeAt(number, r.left);
             const qint64 end = text().lineEnd(number), start = text().lineStart(number);
-            if (here.missing > 0 || (forward ? here.pos >= end : here.pos <= start))
+            if (here.missing > 0)
                 continue;
-            const qint64 other = forward ? nextPos(here.pos) : previousPos(here.pos);
-            edits.push_back({std::min(here.pos, other), std::abs(other - here.pos), {}});
-            if (!forward)
-                cell = std::max(cell, cellOf(line(number), other));
+            qint64 after = here.cell;
+            if (forward ? here.pos >= end : here.pos <= start) {
+                each.push_back({here.pos, 0, {}});
+            } else {
+                const qint64 other = forward ? nextPos(here.pos) : previousPos(here.pos);
+                edits.push_back({std::min(here.pos, other), std::abs(other - here.pos), {}});
+                each.push_back(edits.back());
+                if (!forward) {
+                    after = cellOf(line(number), other);
+                    cell = std::max(cell, after);
+                }
+            }
+            if (here.pos < end) {
+                even = even && (common < 0 || after == common);
+                common = after;
+            }
+        }
+        if (!edits.empty() && (!even || (common >= 0 && common < cell)) && qint64(each.size()) <= MostCarets) {
+            applyEach(std::move(each), true);
+            m_wasColumn = true;
+            return;
         }
         if (cell < 0) // past the end of every row
             cell = r.left - 1;
@@ -1175,6 +1209,10 @@ void EditorView::erase(bool forward, bool word) {
             const qint64 before = caret - start;
             if (before > 0 && before < LongLine && text().read(start, before).count(' ') == before)
                 other = caret - ((before - 1) % m_document->tabSize + 1);
+        }
+        if (m_typing && m_wasColumn) {
+            const qint64 number = text().lineOf(caret);
+            other = std::clamp(other, text().lineStart(number), text().lineEnd(number));
         }
         edits.push_back({std::min(other, caret), std::abs(other - caret), {}});
     }
@@ -1322,10 +1360,9 @@ void EditorView::tab(bool back) {
     const Selection s = m_document->selection;
     const QByteArray unit = m_document->softTabs ? QByteArray(m_document->tabSize, ' ') : QByteArray("\t");
     const std::vector<Range> ranges = all();
+    // One with the end of its line is of whole lines, and is indented.
     const bool within = std::all_of(ranges.begin(), ranges.end(), [&](const Range &range) {
-        qint64 first, last;
-        lineRange(range, &first, &last);
-        return first == last;
+        return text().lineOf(range.from()) == text().lineOf(range.to());
     });
     if (!back && s.column) {
         insert(m_document->softTabs ? QByteArray(m_document->tabSize - rows().left % m_document->tabSize, ' ') : unit, true);
@@ -1440,9 +1477,12 @@ void EditorView::moveLines(int by) {
     const QByteArray newline = text().read(text().lineEnd(above), text().lineStart(above + 1) - text().lineEnd(above));
     const qint64 from = text().lineStart(top), length = text().lineEnd(bottom) - from;
     const qint64 now = by < 0 ? from : from + other.size() + newline.size(), shift = now - text().lineStart(first);
-    const qint64 limit = now + moved.size();
+    // A selection with the end of its last line has it there too, if there is one.
+    const qint64 ended = text().lineEnd(last);
+    const qint64 ending = by < 0 ? newline.size() : bottom + 1 < text().lineCount() ? text().lineStart(bottom + 1) - text().lineEnd(bottom) : 0;
+    const auto place = [&](qint64 pos) { return pos > ended ? now + moved.size() + ending : pos + shift; };
     apply({{from, length, by < 0 ? moved + newline + other : other + newline + moved}},
-          Selection::range(std::min(s.anchor + shift, limit), std::min(s.caret + shift, limit)));
+          Selection::range(place(s.anchor), place(s.caret)));
 }
 
 void EditorView::copy() {

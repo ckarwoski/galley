@@ -1137,6 +1137,56 @@ private slots:
         QCOMPARE(e.text(), QByteArray("é😀\uE0B0"));
     }
 
+    void aWholeLineIsIndentedAndMovedWhole() {
+        Editing e("aaa\nbbb\nccc");
+        e.view.select(Selection::range(0, 4));
+        e.view.moveLines(1);
+        QCOMPARE(e.view.selectedText(), QByteArray("aaa\n"));
+        e.view.duplicate();
+        QCOMPARE(e.text(), QByteArray("bbb\naaa\naaa\nccc"));
+        e.view.moveLines(1); // to the end, where there is no newline
+        QCOMPARE(e.text(), QByteArray("bbb\naaa\nccc\naaa"));
+        QCOMPARE(e.view.selectedText(), QByteArray("aaa"));
+        e.view.moveLines(-1);
+        QCOMPARE(e.text(), QByteArray("bbb\naaa\naaa\nccc"));
+        e.document.softTabs = true;
+        e.document.tabSize = 4;
+        e.view.select(Selection::range(4, 0));
+        e.key(Qt::Key_Tab);
+        QCOMPARE(e.text(), QByteArray("    bbb\naaa\naaa\nccc"));
+        e.key(Qt::Key_Backtab, Qt::ShiftModifier);
+        QCOMPARE(e.text(), QByteArray("bbb\naaa\naaa\nccc"));
+    }
+
+    void aColumnThroughATabKeepsItsOrder() {
+        for (const int cell : {1, 2, 3}) {
+            Editing e("abcdef\n\tfoo()\nabcdef\n");
+            e.document.tabSize = 4;
+            e.column(0, cell, 2, cell);
+            for (const char c : QByteArray("xyz"))
+                e.key(0, {}, QString(QChar(c)));
+            const QByteArray row = QByteArray("abcdef").insert(cell, "xyz");
+            const QByteArray tabbed = cell < 2 ? "xyz\tfoo()" : "\txyzfoo()";
+            QCOMPARE(e.text(), row + "\n" + tabbed + "\n" + row + "\n");
+            for (int i = 0; i < 3; ++i)
+                e.key(Qt::Key_Backspace);
+            QCOMPARE(e.text(), QByteArray("abcdef\n\tfoo()\nabcdef\n"));
+        }
+        // A tab deleted in one row leaves the others where they are.
+        Editing e("abcdef\n\tfoo\nabcdef\n");
+        e.document.tabSize = 4;
+        e.column(0, 4, 2, 4);
+        e.key(Qt::Key_Backspace);
+        e.key(Qt::Key_Backspace);
+        QCOMPARE(e.text(), QByteArray("abef\nfoo\nabef\n"));
+        e.view.undo();
+        QCOMPARE(e.text(), QByteArray("abcdef\n\tfoo\nabcdef\n"));
+        // Ordinary carets do join lines.
+        e.view.select(Selection::at(7));
+        e.key(Qt::Key_Backspace);
+        QCOMPARE(e.text(), QByteArray("abcdef\tfoo\nabcdef\n"));
+    }
+
     void movingLinesKeepsTheirEndings() {
         Editing e("a\nb\r\nc\nd");
         e.view.goToLine(2);

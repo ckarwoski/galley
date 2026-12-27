@@ -179,6 +179,7 @@ private:
     // past the line's end.
     struct Edge {
         qint64 pos, missing;
+        qint64 cell; // where pos is, which isn't the edge in a tab or a wide character
     };
     // How a line is cut up on the screen: into as many rows as it takes when
     // it is wrapped, and otherwise one.
@@ -304,6 +305,7 @@ private:
 
     std::vector<double> m_wantedX; // where vertical movement would like to be
     bool m_typing = false; // the next typed character joins the last
+    bool m_wasColumn = false; // while typing: the carets are a column's, and keep to their lines
     bool m_shiftAlone = false;
     qint64 m_shiftTapped = 0;
     bool m_overGutter = false;
