@@ -1229,6 +1229,39 @@ private slots:
         QCOMPARE(e.text(), QByteArray("bbb\naaa\naaa\nccc"));
     }
 
+    void aPastedColumnLeavesTheCaretAfterIt() {
+        const auto after = [](const QByteArray &text, qint64 line, qint64 cell, qint64 rows, int pastes) {
+            Editing e(text);
+            e.document.tabSize = 4;
+            e.column(0, 0, 1, 2);
+            e.view.copy();
+            if (rows)
+                e.column(line, cell, line + rows - 1, cell);
+            else
+                e.view.select(Selection::at(e.document.text().lineStart(line) + cell));
+            for (int i = 0; i < pastes; ++i)
+                e.view.paste();
+            e.key(0, {}, "-");
+            const QByteArray typed = e.text();
+            e.view.undo(); // the typing alone, and then each paste
+            for (int i = 0; i < pastes; ++i)
+                e.view.undo();
+            return e.text() == text ? typed : "not undone: " + e.text();
+        };
+        QCOMPARE(after("ab\ncd\n1\n2\n", 2, 0, 0, 1), QByteArray("ab\ncd\nab-1\ncd-2\n"));
+        QCOMPARE(after("ab\ncd\n1\n2\n", 2, 0, 2, 2), QByteArray("ab\ncd\nabab-1\ncdcd-2\n"));
+        // Of unequal length, at the end of the lines, and past the last one.
+        QCOMPARE(after("ab\nc\nx\ny", 2, 1, 0, 1), QByteArray("ab\nc\nxab-\nyc -"));
+        QCOMPARE(after("ab\ncd\nx", 2, 1, 0, 2), QByteArray("ab\ncd\nxabab-\n cdcd-"));
+        // Beside a tab that the column goes through.
+        QCOMPARE(after("ab\ncd\nabcdef\n\tfoo\n", 2, 3, 2, 2), QByteArray("ab\ncd\nabcabab-def\n\tcdcd-foo\n"));
+        // What a command puts there is selected, for the next one.
+        Editing e("b\na\n");
+        e.column(0, 0, 1, 1);
+        e.view.replaceSelectionOrAll("a\nb\n");
+        QCOMPARE(e.view.selectedText(), QByteArray("a\nb"));
+    }
+
     void aColumnThroughATabKeepsItsOrder() {
         for (const int cell : {1, 2, 3}) {
             Editing e("abcdef\n\tfoo()\nabcdef\n");

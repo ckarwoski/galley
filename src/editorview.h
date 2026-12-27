@@ -257,7 +257,7 @@ private:
     void newLine();
     void tab(bool back);
     void replaceColumn(const QByteArray &with);
-    void replaceRows(const QList<QByteArray> &with);
+    void replaceRows(const QList<QByteArray> &with, bool select = true);
     void lineRange(const Range &range, qint64 *first, qint64 *last) const;
     void edited(const std::vector<Change> &changes);
 

@@ -1120,7 +1120,7 @@ void EditorView::replaceColumn(const QByteArray &with) {
 // Puts one row of text in each row of the column. More rows than the column
 // has go on below it, past the end of the text if need be; fewer leave the
 // rest empty.
-void EditorView::replaceRows(const QList<QByteArray> &with) {
+void EditorView::replaceRows(const QList<QByteArray> &with, bool select) {
     const Selection s = m_document->selection;
     Rows r = s.column ? rows() : Rows{0, 0, 0, 0};
     m_typing = false;
@@ -1141,12 +1141,17 @@ void EditorView::replaceRows(const QList<QByteArray> &with) {
     const qint64 count = std::max<qint64>(with.size(), r.bottom - r.top + 1);
     const qint64 lineCount = text().lineCount();
     std::vector<Edit> edits;
+    std::vector<Range> ends; // carets after each row
+    qint64 shift = 0;
+    bool even = true;
     QByteArray beyond;
     for (qint64 i = 0; i < count; ++i) {
         const qint64 number = r.top + i;
         const QByteArray row = i < with.size() ? with[i] : QByteArray();
         if (number >= lineCount) {
             beyond += m_document->newline() + QByteArray(r.left, ' ') + row;
+            const qint64 end = text().size() + shift + beyond.size();
+            ends.push_back({end, end});
             continue;
         }
         const Edge from = edgeAt(number, r.left);
@@ -1155,6 +1160,10 @@ void EditorView::replaceRows(const QList<QByteArray> &with) {
         // Text to the right stays lined up.
         if (to < text().lineEnd(number))
             bytes += QByteArray(widest - (i < with.size() ? widths[size_t(i)] : 0), ' ');
+        even = even && from.cell == r.left;
+        const qint64 end = from.pos + shift + bytes.size();
+        ends.push_back({end, end});
+        shift += bytes.size() - (to - from.pos);
         if (to > from.pos || !bytes.isEmpty())
             edits.push_back({from.pos, to - from.pos, bytes});
     }
@@ -1162,15 +1171,23 @@ void EditorView::replaceRows(const QList<QByteArray> &with) {
         edits.push_back({text().size(), 0, beyond});
     if (edits.empty())
         return;
+    // One row is ordinary text, and no one cell is after them all where the
+    // edge is in a tab or a wide character.
+    if (!select && (count == 1 || (!even && count <= MostCarets))) {
+        apply(edits, together(ends), true);
+        m_typing = false;
+        return;
+    }
+    const qint64 left = select ? r.left : r.left + widest;
     Selection after;
     after.column = true;
     after.anchorLine = r.top;
-    after.anchorCell = r.left;
+    after.anchorCell = left;
     after.caretLine = r.top + count - 1;
     after.caretCell = r.left + widest;
     apply(edits, after, true);
     m_typing = false;
-    m_document->selection = columnSelection(r.top, r.left, r.top + count - 1, r.left + widest);
+    m_document->selection = columnSelection(r.top, left, r.top + count - 1, r.left + widest);
     emit caretMoved();
     reveal();
 }
@@ -1623,7 +1640,7 @@ void EditorView::paste() {
     if ((rows && !multiple()) || (columnMode() && bytes.contains('\n'))) {
         if (bytes.endsWith('\n') && !rows)
             bytes.chop(1);
-        replaceRows(bytes.split('\n'));
+        replaceRows(bytes.split('\n'), false);
         return;
     }
     if (columnMode()) { // the same in every row
