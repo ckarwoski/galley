@@ -35,6 +35,7 @@ struct DiskStamp {
     bool operator==(const DiskStamp &other) const { return size == other.size && modified == other.modified; }
     bool operator!=(const DiskStamp &other) const { return !(*this == other); }
     static DiskStamp of(const QString &path);
+    static DiskStamp of(int fd);
 };
 
 // An absolute path without "." and "..". Where a ".." follows a symbolic link

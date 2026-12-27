@@ -136,9 +136,14 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+Shift+PgDown"; onActivated: workspace.move(workspace.currentIndex, workspace.currentIndex + 1) }
     Shortcut { sequence: "Alt+Z"; onActivated: settings.wrap = !settings.wrap }
     Shortcut { sequence: "Ctrl+L"; onActivated: win.openBar("line") }
-    Shortcut { sequence: "Ctrl+|"; onActivated: win.openBar("filter") }
-    // The same keys, as some layouts report them.
-    Shortcut { sequences: ["Ctrl+Shift+|", "Ctrl+Shift+\\"]; onActivated: win.openBar("filter") }
+    // The same keys, as different layouts report them. Some report several at
+    // once, which Qt calls ambiguous.
+    Shortcut {
+        objectName: "filterShortcut"
+        sequences: ["Ctrl+|", "Ctrl+Shift+|", "Ctrl+Shift+\\"]
+        onActivated: win.openBar("filter")
+        onActivatedAmbiguously: win.openBar("filter")
+    }
     Shortcut { sequence: "Shift+F10"; onActivated: editMenu.popup(editor, editor.gutterWidth, 40) }
     Shortcut { sequence: "Ctrl+Shift+D"; onActivated: editor.duplicate() }
     Shortcut { sequence: "Ctrl+Shift+I"; onActivated: settings.invisibles = !settings.invisibles }

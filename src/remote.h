@@ -39,6 +39,7 @@ private:
     void handle(QLocalSocket *client, const QByteArray &line);
 
     Workspace *m_workspace;
-    QLocalServer m_server;
+    // Before the server, whose clients leave this when it is destroyed.
     QHash<QLocalSocket *, QSet<Document *>> m_waiting;
+    QLocalServer m_server;
 };

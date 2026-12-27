@@ -216,6 +216,9 @@ void Workspace::pruneClosed() {
         else
             kept += size;
     }
+    m_closed.removeIf([&](const QJsonObject &e) {
+        return e.contains("id") && !Document::canRestore(m_state + "/discarded/" + e.value("id").toString());
+    });
 }
 
 Document *Workspace::make(const QString &id, const QString &path) {
@@ -436,9 +439,17 @@ void Workspace::remove(int index) {
             m_closed.removeIf([&](const QJsonObject &e) { return !e.contains("id") && e.value("path") == entry.value("path"); });
         }
         m_closed << entry;
-        if (m_closed.size() > 50) {
-            if (const QString id = m_closed.takeFirst().value("id").toString(); !id.isEmpty())
-                QDir(m_state + "/discarded/" + id).removeRecursively();
+        // Those with text of their own stay until pruneClosed() takes it.
+        const auto plain = [](const QJsonObject &e) { return !e.contains("id"); };
+        if (std::count_if(m_closed.cbegin(), m_closed.cend(), plain) > 50)
+            m_closed.erase(std::find_if(m_closed.cbegin(), m_closed.cend(), plain));
+        // It made way for the text that wasn't saved, which is next then.
+        const auto wanted = std::find_if(m_closed.cbegin(), m_closed.cend(), [&](const QJsonObject &e) {
+            return !m_wanted.isEmpty() && e.value("id").toString() == m_wanted;
+        });
+        if (wanted != m_closed.cend() && !openAt(wanted->value("path").toString())) {
+            m_closed.move(wanted - m_closed.cbegin(), m_closed.size() - 1);
+            m_wanted.clear();
         }
     }
     if (index < m_current || m_current >= m_documents.size())
@@ -472,8 +483,10 @@ void Workspace::reopenClosed() {
             if (!Document::canRestore(m_state + "/discarded/" + entry.value("id").toString())) {
                 m_closed.removeAt(i); // it was too old
             } else if (open) {
-                if (inTheWay.isEmpty())
+                if (inTheWay.isEmpty()) {
                     inTheWay = path;
+                    m_wanted = entry.value("id").toString();
+                }
             } else if (m_closed.removeAt(i); bringBackDiscarded(entry)) {
                 return;
             }

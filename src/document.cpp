@@ -126,9 +126,19 @@ bool mustWriteInPlace(const QString &path) {
     return false;
 }
 
+// The setuid, setgid and sticky bits, which writing to a file or replacing it
+// takes away.
+mode_t specialMode(const QString &path) {
+    struct stat info;
+    const bool special = ::stat(QFile::encodeName(path).constData(), &info) == 0 && S_ISREG(info.st_mode)
+                         && (info.st_mode & (S_ISUID | S_ISGID | S_ISVTX));
+    return special ? info.st_mode & 07777 : 0;
+}
+
 // Makes sure of the space before touching anything. torn says whether a
-// failure left the file neither old nor new.
-bool writeInPlace(const QString &path, const Text &text, QString *error, bool *torn) {
+// failure left the file neither old nor new, stamp what was written.
+bool writeInPlace(const QString &path, const Text &text, QString *error, bool *torn, DiskStamp *stamp) {
+    const mode_t special = specialMode(path);
     const int fd = ::open(QFile::encodeName(path).constData(), O_WRONLY | O_CLOEXEC);
     if (fd < 0) {
         *error = systemError();
@@ -139,6 +149,9 @@ bool writeInPlace(const QString &path, const Text &text, QString *error, bool *t
     if (written) {
         written = writeText(fd, text) && ::ftruncate(fd, text.size()) == 0 && ::fsync(fd) == 0;
         *torn = !written;
+        if (special)
+            (void)::fchmod(fd, special);
+        *stamp = DiskStamp::of(fd);
     }
     if (!written)
         *error = systemError();
@@ -182,6 +195,13 @@ QString plainPath(const QString &path) {
 DiskStamp DiskStamp::of(const QString &path) {
     struct stat info;
     if (path.isEmpty() || ::stat(QFile::encodeName(path).constData(), &info) != 0 || !S_ISREG(info.st_mode))
+        return {};
+    return {info.st_size, qint64(info.st_mtim.tv_sec) * 1000000000 + info.st_mtim.tv_nsec};
+}
+
+DiskStamp DiskStamp::of(int fd) {
+    struct stat info;
+    if (::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode))
         return {};
     return {info.st_size, qint64(info.st_mtim.tv_sec) * 1000000000 + info.st_mtim.tv_nsec};
 }
@@ -328,6 +348,13 @@ void Document::open(const QString &path) {
     // Reading a pipe or a device could wait, or go on, forever.
     if (m_stamp.size < 0 && QFileInfo::exists(path)) {
         openFailed(tr("%1 is not a regular file.").arg(path));
+        return;
+    }
+    struct stat info;
+    const int problem = m_stamp.size < 0 && ::stat(QFile::encodeName(path).constData(), &info) != 0 ? errno : 0;
+    if (problem && problem != ENOENT && problem != ENOTDIR) {
+        // It may well be there, in a folder that can't be entered.
+        openFailed(tr("Could not open %1: %2").arg(path, QString::fromLocal8Bit(strerror(problem))));
         return;
     }
     if (m_stamp.size < 0) { // a new file, named in advance
@@ -897,7 +924,8 @@ void Document::adopt(Restored restored) {
     m_journalSize = restored.validSize;
     if (m_journalFd >= 0)
         (void)::ftruncate(m_journalFd, m_journalSize);
-    const auto clamp = [this](qint64 &pos) { pos = std::clamp<qint64>(pos, 0, text().size()); };
+    // The session may have it from before the last edits.
+    const auto clamp = [this](qint64 &pos) { pos = text().characterStart(std::clamp<qint64>(pos, 0, text().size())); };
     clamp(selection.anchor);
     clamp(selection.caret);
     emit stateChanged();
@@ -934,24 +962,38 @@ void Document::save(const QString &path, bool overwriteChanges) {
     QThreadPool::globalInstance()->start([=] {
         QString error;
         bool changed = false, torn = false;
+        // Taken from what was written, not from what is there afterwards:
+        // that may already be another program's.
+        DiskStamp stamp;
         if (!elsewhere && !overwriteChanges && DiskStamp::of(target) != expected && DiskStamp::of(target).size >= 0) {
             changed = true;
         } else if (inPlace) {
-            writeInPlace(target, snapshot, &error, &torn);
+            writeInPlace(target, snapshot, &error, &torn, &stamp);
         } else {
+            const mode_t special = specialMode(target);
             QSaveFile file(target);
             file.setDirectWriteFallback(false);
-            const bool written = file.open(QIODevice::WriteOnly)
-                                 && snapshot.forEachRun(0, snapshot.size(), [&](const char *data, qint64 n) {
-                                        return file.write(data, n) == n;
-                                    })
-                                 && file.commit();
+            bool written = file.open(QIODevice::WriteOnly)
+                           && snapshot.forEachRun(0, snapshot.size(), [&](const char *data, qint64 n) {
+                                  return file.write(data, n) == n;
+                              })
+                           && file.flush();
+            if (written) {
+                stamp = DiskStamp::of(file.handle());
+                // commit() sets the mode without the special bits, and closes.
+                const int same = special ? ::fcntl(file.handle(), F_DUPFD_CLOEXEC, 0) : -1;
+                written = file.commit();
+                if (same >= 0) {
+                    if (written)
+                        (void)::fchmod(same, special);
+                    ::close(same);
+                }
+            }
             if (written)
                 syncFolderOf(target); // before the journal says it is saved
             else
                 error = file.errorString();
         }
-        const DiskStamp stamp = DiskStamp::of(target);
         QMetaObject::invokeMethod(
             QCoreApplication::instance(),
             [=] {
@@ -995,6 +1037,9 @@ void Document::save(const QString &path, bool overwriteChanges) {
                 self->updateDirty();
                 emit self->stateChanged();
                 emit self->saved();
+                // Changes made while saving were passed over.
+                if (self)
+                    self->checkDisk();
             },
             Qt::QueuedConnection);
     });

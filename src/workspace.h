@@ -119,6 +119,7 @@ private:
     // As in the session, the last one closed last. Only those closed without
     // saving have an id, which names their recovery files.
     QList<QJsonObject> m_closed;
+    QString m_wanted; // the id of the one a notice asked to make way for
     QTimer m_saveSession;
     QFileSystemWatcher m_watcher;
     QTimer m_checkDisk;

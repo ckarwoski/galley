@@ -2173,6 +2173,23 @@ private slots:
         QCOMPARE(client.readLine(), QByteArray("closed\n"));
     }
 
+    void quittingWhileACommandWaits() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/message", "text\n"));
+        Workspace workspace(dir.path() + "/state");
+        workspace.restoreSession();
+        QLocalSocket client;
+        {
+            Remote remote(&workspace);
+            QVERIFY(remote.listen(dir.path() + "/socket"));
+            client.connectToServer(dir.path() + "/socket");
+            QVERIFY(client.waitForConnected());
+            client.write("{\"files\":[{\"path\":\"" + dir.path().toUtf8() + "/message\"}],\"wait\":true}\n");
+            QTRY_VERIFY(client.canReadLine());
+        }
+        QTRY_COMPARE(client.state(), QLocalSocket::UnconnectedState);
+    }
+
     void themeFallsBack() {
         QTemporaryDir dir;
         Theme theme(dir.path());
@@ -2684,12 +2701,16 @@ private slots:
         QCOMPARE(workspace.count(), 2);
         workspace.close(int(0));
         QCOMPARE(workspace.count(), 1);
-        workspace.reopenClosed(); // the file, closed last
-        QCOMPARE(workspace.current()->text().bytes(), QByteArray("file\n"));
+        workspace.reopenClosed(); // it made way, as asked
+        QCOMPARE(workspace.current()->path(), path);
+        QCOMPARE(workspace.current()->text().bytes(), QByteArray("changed file\n"));
+        workspace.closeWithoutSaving(workspace.current());
+        QCOMPARE(kept(), 1);
+        // Without having been asked, the last one closed comes first.
+        workspace.openPath(path);
         workspace.close(workspace.currentIndex());
-        QVERIFY(write(path, "file\n"));
-        // Closed as it was, it is on the list after its changes.
         workspace.reopenClosed();
+        QCOMPARE(workspace.current()->text().bytes(), QByteArray("file\n"));
         workspace.close(workspace.currentIndex());
         QCOMPARE(kept(), 1);
         // None are kept when none are to be, or for a temporary file.
@@ -2701,6 +2722,102 @@ private slots:
         QVERIFY(!workspace.keepsDiscarded({}));
         workspace.closeWithoutSaving(workspace.newWith("gone"));
         QCOMPARE(kept(), 0);
+    }
+
+    void textThatWasNotSavedOutlastsManyClosedFiles() {
+        QTemporaryDir dir(QDir::currentPath() + "/discarded-XXXXXX");
+        Workspace workspace(dir.path() + "/state");
+        workspace.restoreSession();
+        workspace.closeWithoutSaving(workspace.newWith("a draft"));
+        for (int i = 0; i < 60; ++i) {
+            const QString path = dir.path() + "/" + QString::number(i);
+            QVERIFY(write(path, "text\n"));
+            workspace.openPath(path);
+            workspace.close(workspace.currentIndex());
+        }
+        for (int i = 0; i < 50; ++i)
+            workspace.reopenClosed();
+        QCOMPARE(workspace.current()->path(), dir.path() + "/10");
+        workspace.reopenClosed();
+        QCOMPARE(workspace.current()->text().bytes(), QByteArray("a draft"));
+    }
+
+    void anotherProgramsChangeRightAfterASaveIsSeen() {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/file", other = dir.path() + "/other";
+        for (const bool inPlace : {false, true}) {
+            QFile::remove(path);
+            QVERIFY(write(path, "file\n"));
+            if (inPlace) // a file with another name is written in place
+                QVERIFY(::link(QFile::encodeName(path).constData(), QFile::encodeName(other).constData()) == 0);
+            Document document(dir.path() + (inPlace ? "/two" : "/one"));
+            document.open(path);
+            document.apply({{0, 0, "my "}}, Selection::at(3));
+            document.save();
+            // Written, but this thread doesn't know yet.
+            QThreadPool::globalInstance()->waitForDone();
+            QCOMPARE(read(path), QByteArray("my file\n"));
+            QVERIFY(write(path, "formatted\n"));
+            QTRY_VERIFY(!document.saving());
+            QCOMPARE(document.text().bytes(), QByteArray("formatted\n"));
+            QVERIFY(!document.dirty());
+        }
+    }
+
+    void aSaveKnowsItsOwnFile() {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/file";
+        QVERIFY(write(path, "file\n"));
+        QVERIFY(::chmod(QFile::encodeName(path).constData(), 02750) == 0);
+        Document document(dir.path() + "/document");
+        document.open(path);
+        for (const bool inPlace : {false, true}) {
+            if (inPlace)
+                QVERIFY(::link(QFile::encodeName(path).constData(), QFile::encodeName(path + "2").constData()) == 0);
+            document.apply({{0, 0, "my "}}, Selection::at(3));
+            document.save();
+            QTRY_VERIFY(!document.saving());
+            QVERIFY(!document.dirty() && !document.conflict());
+            struct stat info;
+            QVERIFY(::stat(QFile::encodeName(path).constData(), &info) == 0);
+            QCOMPARE(int(info.st_mode & 07777), 02750);
+        }
+        QCOMPARE(read(path), QByteArray("my my file\n"));
+    }
+
+    void aCaretFromBeforeACrashIsNotInsideACharacter() {
+        QTemporaryDir dir;
+        const QString folder = dir.path() + "/document";
+        {
+            Document document(folder);
+            document.apply({{0, 0, "\u00e9\u00e9\u00e9"}}, Selection::at(6));
+        }
+        Document document(folder);
+        document.selection = Selection::range(1, 3); // as an older session has it
+        QVERIFY(document.restore());
+        QCOMPARE(document.selection.anchor, 0);
+        QCOMPARE(document.selection.caret, 2);
+    }
+
+    void aFileInAClosedFolderIsNotNew() {
+        if (::geteuid() == 0)
+            QSKIP("root can enter every folder");
+        QTemporaryDir dir;
+        const QString folder = dir.path() + "/private", path = folder + "/file";
+        QVERIFY(QDir().mkpath(folder));
+        QVERIFY(write(path, "text\n"));
+        const auto mode = [&](mode_t to) { return ::chmod(QFile::encodeName(folder).constData(), to) == 0; };
+        const auto back = qScopeGuard([&] { mode(0700); });
+        QVERIFY(mode(0));
+        Document document(dir.path() + "/document");
+        QSignalSpy failed(&document, &Document::failed);
+        document.open(path);
+        QCOMPARE(failed.count(), 1);
+        QVERIFY(mode(0700));
+        document.checkDisk(); // now it can be read
+        QCOMPARE(document.text().bytes(), QByteArray("text\n"));
+        document.open(dir.path() + "/new"); // and this one is new
+        QCOMPARE(failed.count(), 1);
     }
 
     void changesToAFileComeBackOverIt() {
@@ -2972,6 +3089,15 @@ private slots:
         QVERIFY(QTest::qWaitForWindowActive(window));
         auto *editor = qobject_cast<EditorView *>(item(window->contentItem(), "editor"));
         Document *b = galley.workspace.openPath(dir.path() + "/b"), *a = galley.workspace.openPath(dir.path() + "/a");
+
+        // A layout may report the keys for this in several ways at once.
+        QTest::keyClick(window, Qt::Key_Bar, Qt::ControlModifier);
+        QTRY_COMPARE(window->property("bar").toString(), QString("filter"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_COMPARE(window->property("bar").toString(), QString());
+        QVERIFY(QMetaObject::invokeMethod(window->findChild<QObject *>("filterShortcut"), "activatedAmbiguously"));
+        QCOMPARE(window->property("bar").toString(), QString("filter"));
+        QTest::keyClick(window, Qt::Key_Escape);
 
         // Going from finding to replacing keeps the expression.
         const auto pattern = [&] { return galley.finder.property("pattern").toString(); };
