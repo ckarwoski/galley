@@ -39,6 +39,8 @@ public:
     // bytes and the last `tail`.
     void edited(const Text &text, qint64 from, qint64 tail);
     std::shared_ptr<const StyledLine> line(qint64 number);
+    // One that isn't shown waits: many tabs would together hold up the typing.
+    void setShown(bool shown);
     bool finished() const { return !m_tokenizer || m_frontier >= m_text.lineCount(); }
 
     // Larger texts, and longer lines, stay plain.
@@ -50,6 +52,7 @@ signals:
 
 private:
     void work(int milliseconds);
+    void start(int milliseconds); // and goes on when there is time
     TextStyle style(int scopes);
 
     std::shared_ptr<Tokenizer> m_tokenizer;
@@ -62,4 +65,5 @@ private:
     std::vector<TextStyle> m_styleValues;
     QCache<QByteArray, std::shared_ptr<const StyledLine>> m_lines{2000};
     QTimer m_timer;
+    bool m_shown = true;
 };

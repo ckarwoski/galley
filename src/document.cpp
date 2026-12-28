@@ -876,7 +876,7 @@ Document::Restored Document::replay(const QString &folder) {
     return result;
 }
 
-bool Document::restore() {
+bool Document::restore(const QString &path) {
     if (!canRestore(m_folder))
         return false;
     const auto bases = QDir(m_folder).entryInfoList({"base-*"}, QDir::Files);
@@ -891,6 +891,7 @@ bool Document::restore() {
         return true;
     }
     m_loading = true;
+    m_path = path;
     const int generation = ++m_generation;
     QPointer<Document> self(this);
     const QString folder = m_folder;
@@ -906,6 +907,7 @@ bool Document::restore() {
                     self->adopt(std::move(*restored));
                     return;
                 }
+                self->m_path.clear();
                 const QString aside = self->setAside();
                 emit self->stateChanged();
                 emit self->failed(tr("Some recovery files could not be read. They were kept in %1").arg(aside));

@@ -107,6 +107,24 @@ Highlighter::Highlighter(QObject *parent) : QObject(parent) {
     });
 }
 
+void Highlighter::setShown(bool shown) {
+    if (shown == m_shown)
+        return;
+    m_shown = shown;
+    if (!shown)
+        m_timer.stop();
+    else if (!m_states.empty() && !finished())
+        start(8);
+}
+
+void Highlighter::start(int milliseconds) {
+    if (!m_shown)
+        return;
+    work(milliseconds);
+    if (!finished())
+        m_timer.start();
+}
+
 void Highlighter::setLanguage(const QString &id) {
     m_tokenizer = Languages::instance().tokenizer(id);
     m_styles.clear();
@@ -124,9 +142,7 @@ void Highlighter::reset(const Text &text) {
         // One for the state after the last line, which nobody asks for.
         m_states.assign(size_t(text.lineCount()) + 1, -1);
         m_states[0] = Tokenizer::Start;
-        work(8); // what is on screen first, in most cases
-        if (!finished())
-            m_timer.start();
+        start(8); // what is on screen first, in most cases
     }
     emit changed();
 }
@@ -159,9 +175,7 @@ void Highlighter::edited(const Text &text, qint64 from, qint64 tail) {
         m_known = m_settled = 0;
     }
     m_frontier = std::min(m_frontier, first);
-    work(4);
-    if (!finished())
-        m_timer.start();
+    start(4);
     emit changed();
 }
 

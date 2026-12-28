@@ -509,5 +509,34 @@ void Text::replace(const std::vector<Edit> &edits) {
         }
     }
     pass(size() - pos, true);
-    m_root = build(pieces);
+
+    // Typing at many places leaves crumbs beside each other. Copied together
+    // they stay as few as the places are, however long that goes on.
+    constexpr qint64 Crumb = 128;
+    std::vector<Piece> joined;
+    joined.reserve(pieces.size());
+    QByteArray copied;
+    for (size_t i = 0; i < pieces.size();) {
+        size_t end = i;
+        while (end < pieces.size() && pieces[end].length <= Crumb)
+            ++end;
+        if (end - i < 2) {
+            joined.push_back(pieces[i++]);
+            continue;
+        }
+        Piece whole{nullptr, copied.size(), 0, 0};
+        for (; i < end; ++i) {
+            copied.append(pieces[i].storage->data() + pieces[i].start, pieces[i].length);
+            whole.length += pieces[i].length;
+            whole.newlines += pieces[i].newlines;
+        }
+        joined.push_back(whole);
+    }
+    if (!copied.isEmpty()) {
+        const auto storage = Storage::fromBytes(copied);
+        for (Piece &piece : joined)
+            if (!piece.storage)
+                piece.storage = storage;
+    }
+    m_root = build(joined);
 }

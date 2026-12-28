@@ -3767,6 +3767,77 @@ private slots:
         QVERIFY(timer.elapsed() < 5000);
     }
 
+    void manyCaretsLeaveFewPieces() {
+        QByteArray bytes;
+        for (int i = 0; i < 2000; ++i)
+            bytes += QByteArray::number(i) + (i % 3 ? " short\n" : QByteArray(300, 'x') + "\n");
+        Text text = Text::fromBytes(bytes);
+        for (int step = 0; step < 60; ++step) {
+            std::vector<Edit> edits;
+            QByteArray wanted;
+            qint64 at = 0;
+            for (qint64 line = 0; line < 2000; ++line) {
+                const qint64 pos = text.lineEnd(line);
+                const qint64 removed = step % 7 == 6 ? 1 : 0;
+                const QByteArray with = step % 7 == 6 ? "" : step % 5 == 4 ? "\nn" : "a";
+                edits.push_back({pos - removed, removed, with});
+                wanted += bytes.mid(at, pos - removed - at) + with;
+                at = pos;
+            }
+            wanted += bytes.mid(at);
+            text.replace(edits);
+            bytes = wanted;
+            QCOMPARE(text.lineCount(), bytes.count('\n') + 1);
+        }
+        QCOMPARE(text.bytes(), bytes);
+        int runs = 0;
+        text.forEachRun(0, text.size(), [&](const char *, qint64) { return ++runs > 0; });
+        QVERIFY2(runs < 10000, qPrintable(QString::number(runs)));
+        for (const qint64 line : {1, 700, 1999, 5000})
+            QCOMPARE(text.lineOf(text.lineStart(line)), line);
+    }
+
+    void hiddenTabsAreNotColoredYet() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/a.py", "a = 1\n") && write(dir.path() + "/b.py", "b = 1\n"));
+        Workspace workspace(dir.path() + "/state");
+        workspace.restoreSession();
+        EditorView view;
+        Document *a = workspace.openPath(dir.path() + "/a.py");
+        Document *b = workspace.openPath(dir.path() + "/b.py");
+        QTest::qWait(20);
+        QVERIFY(!a->highlighter().finished());
+        view.setDocument(a);
+        QTRY_VERIFY(a->highlighter().finished());
+        view.setDocument(b);
+        a->apply({{0, 0, "'''\n"}}, Selection::at(0));
+        QVERIFY(!a->highlighter().finished());
+        view.setDocument(a);
+        QTRY_VERIFY(a->highlighter().finished());
+        view.setDocument(nullptr);
+    }
+
+    void aFileBeingRestoredIsNotOpenedAgain() {
+        QTemporaryDir dir(QDir::currentPath() + "/restoring-XXXXXX");
+        const QString path = dir.path() + "/file";
+        QVERIFY(write(path, "one\n"));
+        {
+            Workspace workspace(dir.path() + "/state");
+            workspace.restoreSession();
+            Document *document = workspace.openPath(path);
+            document->apply({{0, 0, QByteArray(9 * 1024 * 1024, 'x')}}, Selection::at(0));
+        }
+        Workspace workspace(dir.path() + "/state");
+        workspace.restoreSession();
+        QVERIFY(workspace.current()->loading());
+        QCOMPARE(workspace.current()->title(), QString("file"));
+        workspace.openPath(path);
+        QCOMPARE(workspace.count(), 1);
+        QTRY_VERIFY(!workspace.current()->loading());
+        QCOMPARE(workspace.current()->text().size(), 9 * 1024 * 1024 + 4);
+        QVERIFY(workspace.current()->dirty());
+    }
+
     void aStringInTomlEndsWithItsLine() {
         QVERIFY(!scopesOf("toml", "a = \"open\nb = 1\n", "b").join(' ').contains("string"));
         QVERIFY(!scopesOf("toml", "a = 'open\nb = 1\n", "b").join(' ').contains("string"));

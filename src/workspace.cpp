@@ -243,6 +243,7 @@ Document *Workspace::make(const QString &id, const QString &path) {
         if (!id.isEmpty() && !root.isEmpty() && Document::canRestore(root + "/" + name))
             folder = root + "/" + name;
     auto *document = new Document(folder, this);
+    document->highlighter().setShown(false); // until a view has it
     connect(document, &Document::stateChanged, this, [this, document] { changed(document); });
     connect(document, &Document::textChanged, &m_saveSession, qOverload<>(&QTimer::start));
     connect(document, &Document::failed, this, &Workspace::setMessage);
@@ -534,7 +535,7 @@ bool Workspace::bringBackDiscarded(const QJsonObject &entry) {
         return false;
     Document *document = make(id, path);
     readEntry(entry, document);
-    if (!document->restore()) {
+    if (!document->restore(path)) {
         setMessage(tr("Some recovery files could not be read. They were kept in %1").arg(document->setAside()));
         delete document;
         return false;
@@ -632,7 +633,7 @@ void Workspace::restoreSession() {
                 watch();
             }
         });
-        if (!document->restore()) {
+        if (!document->restore(path)) {
             // Recovery files that can't be read are kept for a person to look at.
             if (Document::canRestore(folder)) {
                 unreadable << document->setAside();

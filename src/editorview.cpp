@@ -196,6 +196,10 @@ void EditorView::setDocument(Document *document) {
     for (const auto &connection : std::as_const(m_connections))
         disconnect(connection);
     m_connections.clear();
+    if (m_document)
+        m_document->highlighter().setShown(false);
+    if (document)
+        document->highlighter().setShown(true);
     m_document = document;
     m_matches.reset();
     m_scope.clear();

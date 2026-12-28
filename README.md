@@ -84,6 +84,7 @@ Galley colors with TextMate grammars. Put one, as JSON, in `~/.config/galley/gra
 - Texts over 32 MB or two million lines are not wrapped.
 - At most 10,000 matches are selected at once.
 - Texts over 32 MB and lines over 4 KB are not colored.
+- A saved file whose recorded edits come to more than 32 MB starts without its undo history on the next launch.
 - Lines over 8 KB are drawn on a plain grid, without ligatures.
 - In files over 64 MB, a search works in pieces of 16 MB, and a match can't go on for more than a few KB past the piece it starts in.
 - A selection across text that runs right to left and text that doesn't is drawn as one block, which may not be over the characters it has.

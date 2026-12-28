@@ -118,7 +118,8 @@ public:
 
     void open(const QString &path);
     // Brings back what the journal holds. False when there is nothing usable.
-    bool restore();
+    // It can take a while, and goes by this path until the journal says.
+    bool restore(const QString &path = {});
     static bool canRestore(const QString &folder);
     // Moves recovery files that can't be read out of the way of new ones, for a
     // person to look at. Returns where they are.
