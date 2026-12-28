@@ -1,7 +1,7 @@
 # Maintainer: Chris Karwoski
 
 pkgname=galley
-pkgver=20261222
+pkgver=20261228
 pkgrel=1
 pkgdesc='A fast text editor that never loses unsaved work'
 arch=('x86_64' 'aarch64')

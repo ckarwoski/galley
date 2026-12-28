@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 # The day of the release, in UTC, as https://date-ver.com/ has it; a second one
-# that day is 20261222.1. CHANGELOG.md and pkgbuild/PKGBUILD say the same.
-project(galley VERSION 20261222 LANGUAGES CXX)
+# that day is 20261228.1. CHANGELOG.md and pkgbuild/PKGBUILD say the same.
+project(galley VERSION 20261228 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
