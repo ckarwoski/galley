@@ -341,8 +341,7 @@ Document *Workspace::openPath(const QString &path, qint64 line, const QJsonObjec
     }
     if (Document *open = openAt(absolute)) {
         setCurrentIndex(int(m_documents.indexOf(open)));
-        if (line > 0)
-            emit goToLine(line);
+        goToLineOf(open, line);
         return open;
     }
     Document *document = make({}, absolute);
@@ -358,16 +357,20 @@ Document *Workspace::openPath(const QString &path, qint64 line, const QJsonObjec
         return nullptr;
     }
     show(document);
-    if (line > 0) {
-        if (document->loading())
-            connect(document, &Document::loaded, this, [this, document, line] {
-                if (current() == document)
-                    emit goToLine(line);
-            }, Qt::SingleShotConnection);
-        else
-            emit goToLine(line);
-    }
+    goToLineOf(document, line);
     return document;
+}
+
+void Workspace::goToLineOf(Document *document, qint64 line) {
+    if (line <= 0)
+        return;
+    if (!document->loading())
+        emit goToLine(line);
+    else
+        connect(document, &Document::loaded, this, [this, document, line] {
+            if (current() == document)
+                emit goToLine(line);
+        }, Qt::SingleShotConnection);
 }
 
 void Workspace::openUrls(const QList<QUrl> &urls) {

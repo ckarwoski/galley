@@ -24,7 +24,6 @@ constexpr double Padding = 8;
 constexpr qint64 MostWrapped = 32 * 1024 * 1024;
 constexpr qint64 MostWrappedLines = 2000000;
 constexpr double ScrollBarRoom = 14;
-constexpr qint64 MostCarets = 10000;
 const QString ColumnMime = QStringLiteral("application/x-galley-column");
 const QString PiecesMime = QStringLiteral("application/x-galley-pieces");
 const QString BytesMime = QStringLiteral("application/x-galley-bytes");
@@ -312,13 +311,18 @@ void EditorView::updateMetrics(bool follow) {
         reveal();
 }
 
+void EditorView::keepScroll() {
+    if (m_document && !m_document->loading())
+        scrollTo(scrollX(), scrollY());
+}
+
 void EditorView::textChanged() {
     if (!m_document)
         return;
     const int digits = std::max(3, int(QString::number(text().lineCount()).size()));
     m_gutter = m_metrics.snap((digits + 2.5) * m_metrics.cell);
     rewrap();
-    scrollTo(scrollX(), scrollY());
+    keepScroll();
     emit scrolled();
     emit caretMoved();
     emit historyChanged();
@@ -388,7 +392,7 @@ void EditorView::setWrap(bool v) {
     m_wantedX.clear();
     if (m_document) {
         rewrap();
-        scrollTo(scrollX(), scrollY());
+        keepScroll();
         if (seen)
             reveal();
         emit scrolled();
@@ -1249,9 +1253,16 @@ void EditorView::replaceSelectionOrAll(const QByteArray &with) {
         if ((parts.size() > lines || ended.back()) && parts.last().isEmpty())
             parts.removeLast();
         // More lines than there were: nothing of a text is dropped, but of a
-        // list for single lines what is left over is.
-        if (parts.size() > lines && lines > qsizetype(ranges.size()))
-            had.back() += parts.size() - lines;
+        // list for pieces of lines what is left over is. So many for each line
+        // go where that line was.
+        const bool whole = std::find(ended.begin(), ended.end(), true) != ended.end();
+        if (parts.size() > lines && (whole || lines > qsizetype(ranges.size()))) {
+            if (parts.size() % lines == 0)
+                for (qsizetype &count : had)
+                    count *= parts.size() / lines;
+            else
+                had.back() += parts.size() - lines;
+        }
         QList<QByteArray> pieces;
         qsizetype next = 0;
         for (size_t i = 0; i < had.size(); ++i) {
@@ -1521,11 +1532,11 @@ void EditorView::tab(bool back) {
     const QByteArray unit = m_document->softTabs ? QByteArray(m_document->tabSize, ' ') : QByteArray("\t");
     const std::vector<Range> ranges = all();
     // One with the end of its line is of whole lines, and is indented. The last
-    // line may have no end to select.
+    // line may have no end to select, unless it is one of several places.
     const bool within = std::all_of(ranges.begin(), ranges.end(), [&](const Range &range) {
         const qint64 number = text().lineOf(range.from());
         return number == text().lineOf(range.to())
-               && (range.empty() || range.from() != text().lineStart(number) || range.to() != text().size());
+               && (ranges.size() > 1 || range.empty() || range.from() != text().lineStart(number) || range.to() != text().size());
     });
     if (!back && s.column) {
         insert(m_document->softTabs ? QByteArray(m_document->tabSize - rows().left % m_document->tabSize, ' ') : unit, true);
@@ -2111,7 +2122,7 @@ void EditorView::dragText() {
     const Selection s = m_document->selection;
     m_draggedText = {s.from(), s.to()};
     m_droppedHere = false;
-    const Text before = text();
+    const Text before = m_draggedFrom = text();
     const bool editable = m_document->editable();
     auto *drag = new QDrag(this);
     drag->setMimeData(toMime(selectedText()));
@@ -2122,6 +2133,7 @@ void EditorView::dragText() {
                                            editable ? Qt::MoveAction : Qt::CopyAction);
     if (!self)
         return;
+    m_draggedFrom = {};
     m_dropAt = -1;
     update();
     // Another window that took the text leaves it to this one to remove it.
@@ -2188,7 +2200,10 @@ void EditorView::dropEvent(QDropEvent *event) {
         return event->ignore();
     const qint64 pos = posAt(spotAt(event->position()));
     forceActiveFocus(Qt::MouseFocusReason);
-    if (event->source() == this) {
+    // The text can have changed under the drag, or another tab be shown: then
+    // it is put in as from anywhere else, and stays where it was.
+    const bool here = event->source() == this;
+    if (here && text().sameVersion(m_draggedFrom)) {
         const bool copy = event->modifiers() & Qt::ControlModifier;
         m_droppedHere = true;
         event->setDropAction(copy ? Qt::CopyAction : Qt::MoveAction);
@@ -2198,7 +2213,12 @@ void EditorView::dropEvent(QDropEvent *event) {
     QByteArray bytes = fromMime(event->mimeData());
     if (m_document->crlf())
         bytes.replace("\n", "\r\n");
-    event->acceptProposedAction();
+    if (here) {
+        event->setDropAction(Qt::CopyAction);
+        event->accept();
+    } else {
+        event->acceptProposedAction();
+    }
     apply({{pos, 0, bytes}}, Selection::range(pos, pos + bytes.size()));
 }
 
@@ -2213,8 +2233,10 @@ void EditorView::wheelEvent(QWheelEvent *event) {
         }
         return event->accept();
     }
+    // Touchpads say how far to go, and that a scroll begins and ends. For a
+    // wheel some compositors send pixels too, but fewer than anyone wants.
     QPointF by = event->pixelDelta();
-    if (by.isNull())
+    if (by.isNull() || (event->phase() == Qt::NoScrollPhase && !event->angleDelta().isNull()))
         by = QPointF(event->angleDelta()) / 120 * 3 * m_metrics.height;
     if (event->modifiers() & Qt::ShiftModifier && by.x() == 0)
         by = {by.y(), 0};
@@ -2260,7 +2282,7 @@ void EditorView::geometryChange(const QRectF &now, const QRectF &before) {
     QQuickItem::geometryChange(now, before);
     if (m_document) {
         rewrap();
-        scrollTo(scrollX(), scrollY());
+        keepScroll();
         emit scrolled();
         update();
     }
@@ -2343,8 +2365,6 @@ QSGNode *EditorView::updatePaintNode(QSGNode *old, UpdatePaintNodeData *) {
     const Rows r = s.column ? rows() : Rows{0, -1, 0, 0};
     const double seen = width() - m_gutter;
     const double widest = m_widest;
-    if (std::exchange(m_unmeasured, false) && scrollX() > 0) // that far at least
-        m_widest = std::max(m_widest, scrollX() + width() - m_gutter - Padding - 4 * m_metrics.cell);
 
     // Only what can be seen of the selections and the scope.
     const qint64 seenFrom = text().lineStart(first), seenTo = text().lineEnd(last);
@@ -2484,6 +2504,15 @@ QSGNode *EditorView::updatePaintNode(QSGNode *old, UpdatePaintNodeData *) {
         delete node;
     }
     root->drawn = kept;
+    if (m_unmeasured && !m_document->loading()) {
+        m_unmeasured = false;
+        // It is as wide as it was scrolled to, unless the lines are shorter
+        // now, and nothing of them would be seen.
+        if (scrollX() > 0 && m_widest > scrollX())
+            m_widest = std::max(m_widest, scrollX() + width() - m_gutter - Padding - 4 * m_metrics.cell);
+        else if (scrollX() > 0)
+            QMetaObject::invokeMethod(this, &EditorView::keepScroll, Qt::QueuedConnection);
+    }
     if (widest != m_widest)
         QMetaObject::invokeMethod(this, &EditorView::scrolled, Qt::QueuedConnection);
     return root;

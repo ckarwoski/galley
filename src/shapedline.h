@@ -16,6 +16,7 @@ struct TypeMetrics {
     double cell = 8;      // width of one character
     double height = 18;   // line height
     double baseline = 0;  // top of the text inside the line
+    double ascent = 0;    // from there to where the letters stand
     double pixel = 1;     // one device pixel
     int tabSize = 4;
 

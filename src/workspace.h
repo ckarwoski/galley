@@ -104,6 +104,8 @@ private:
     void changed(Document *document);
     void say(const QString &message, bool notice);
     void openFailed(const QString &message);
+    // Once the text is there.
+    void goToLineOf(Document *document, qint64 line);
     // The folders that tell a file from others with its name, when there are any.
     QString placeOf(const Document *document) const;
     void placesChanged();

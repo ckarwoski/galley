@@ -183,6 +183,7 @@ private:
         size_t current = 0;
         Text saved;
         bool everSaved = false;
+        bool away = false;
         DiskStamp stamp;
         qint64 validSize = 0;
         qint64 journalSize = 0;
@@ -211,6 +212,7 @@ private:
     size_t m_current = 0;
     Text m_saved;
     bool m_everSaved = false; // m_saved is what the file holds
+    bool m_away = false; // or what it held before it was deleted
     DiskStamp m_stamp;
     bool m_dirty = false, m_loading = false, m_saving = false, m_conflict = false, m_crlf = false, m_locked = false;
     bool m_closed = false; // its recovery files are gone or put away, and stay so

@@ -353,6 +353,7 @@ void Document::open(const QString &path) {
     m_conflict = false;
     m_stamp = DiskStamp::of(path);
     m_everSaved = true;
+    m_away = false;
 
     // Reading a pipe or a device could wait, or go on, forever.
     if (m_stamp.size < 0 && QFileInfo::exists(path)) {
@@ -401,14 +402,17 @@ void Document::open(const QString &path) {
         return;
     }
 
-    // Large: show the beginning at once, and the rest when it is ready.
+    // Large: show the beginning at once, and the rest when it is ready. The
+    // caret can belong further down.
+    const Selection wanted = selection;
     reset(Text::fromBytes(head.left(head.lastIndexOf('\n') + 1 > 0 ? head.lastIndexOf('\n') + 1 : head.size())));
     m_loading = true;
+    const qint64 cut = selection.anchor != wanted.anchor || selection.caret != wanted.caret ? selection.caret : -1;
     emit stateChanged();
     emit textChanged();
     QPointer<Document> self(this);
     const QString folder = m_folder;
-    QThreadPool::globalInstance()->start([self, path, folder, generation] {
+    QThreadPool::globalInstance()->start([self, path, folder, generation, wanted, cut] {
         QString error, base;
         std::shared_ptr<Storage> storage;
         const DiskStamp stamp = DiskStamp::of(path);
@@ -428,7 +432,7 @@ void Document::open(const QString &path) {
         }
         QMetaObject::invokeMethod(
             QCoreApplication::instance(),
-            [self, generation, storage, base, error, stamp, path] {
+            [self, generation, storage, base, error, stamp, path, wanted, cut] {
                 if (!self || self->m_generation != generation)
                     return;
                 self->m_loading = false;
@@ -443,10 +447,15 @@ void Document::open(const QString &path) {
                 }
                 self->m_base = base;
                 self->m_stamp = stamp;
+                // Unless it was moved meanwhile.
+                const bool back = cut >= 0 && self->selection.caret == cut && self->selection.anchor <= cut;
                 const Selection kept = self->selection;
+                if (back)
+                    self->selection = Selection::range(wanted.anchor, wanted.caret);
                 self->reset(Text::fromStorage(storage));
                 self->m_baseText = self->text();
-                self->selection = kept;
+                if (!back)
+                    self->selection = kept;
                 self->updateDirty();
                 emit self->stateChanged();
                 emit self->textChanged();
@@ -864,11 +873,14 @@ Document::Restored Document::replay(const QString &folder) {
             in >> result.path >> result.stamp;
             result.saved = result.versions[result.current].text;
             result.everSaved = true;
+            result.away = false;
         } else if (type == Stamp) {
             in >> result.path >> result.stamp;
+            result.away = false;
             result.everSaved = false; // the file holds something else
         } else if (type == Touched) {
             in >> result.path >> result.stamp; // and still what was saved
+            result.away = result.stamp.size < 0;
         }
         at += 12 + qsizetype(size);
         result.validSize = at;
@@ -925,7 +937,8 @@ void Document::adopt(Restored restored) {
     m_baseText = m_versions.front().text;
     m_current = restored.current;
     m_saved = restored.saved;
-    m_everSaved = restored.everSaved || m_path.isEmpty();
+    m_away = restored.away && restored.everSaved;
+    m_everSaved = (restored.everSaved && !m_away) || m_path.isEmpty();
     m_stamp = restored.stamp;
     m_firstRecorded = 0;
     m_lastRecorded = m_versions.size() - 1;
@@ -1058,6 +1071,7 @@ void Document::save(const QString &path, bool overwriteChanges) {
                 self->m_stamp = stamp;
                 self->m_saved = snapshot;
                 self->m_everSaved = true;
+                self->m_away = false;
                 self->m_conflict = false;
                 self->m_unread = false;
                 if (self->text().sameVersion(snapshot))
@@ -1098,9 +1112,10 @@ void Document::checkDisk() {
             emit stateChanged();
         if (m_everSaved) {
             m_everSaved = false;
+            m_away = true;
             m_stamp = now;
             if (m_journalFd >= 0)
-                record(payload(Stamp, m_path, now));
+                record(payload(Touched, m_path, now));
             else
                 startJournal();
             updateDirty();
@@ -1113,6 +1128,7 @@ void Document::checkDisk() {
             m_stamp = now;
             m_saved = text();
             m_everSaved = true;
+            m_away = false;
             m_conflict = false;
             recordSaved();
             updateDirty();
@@ -1120,15 +1136,18 @@ void Document::checkDisk() {
             return;
         }
     }
-    if (m_dirty && m_everSaved && now.size == m_saved.size() && now.size <= LargeFile) {
+    if (m_dirty && (m_everSaved || m_away) && now.size == m_saved.size() && now.size <= LargeFile) {
         // Written again, or changed and changed back, as when git goes to
         // another branch and returns: these edits still fit it.
         QFile file(m_path);
         if (file.open(QIODevice::ReadOnly) && file.readAll() == m_saved.bytes()) {
             m_stamp = now;
+            m_everSaved = true;
+            m_away = false;
             m_conflict = false;
             if (m_journalFd >= 0)
                 record(payload(Touched, m_path, now));
+            updateDirty();
             emit stateChanged();
             return;
         }
@@ -1145,6 +1164,7 @@ void Document::checkDisk() {
 
 void Document::keepMine() {
     m_stamp = DiskStamp::of(m_path);
+    m_away = false;
     m_everSaved = false; // undoing to what was saved isn't what the file holds now
     m_conflict = false;
     record(payload(Stamp, m_path, m_stamp));
@@ -1188,6 +1208,7 @@ void Document::loadTheirs() {
     };
     m_stamp = now;
     m_everSaved = true;
+    m_away = false;
     if (head < shorter || theirs.size() != mine.size())
         apply({{head, oldEnd - head, theirs.mid(head, theirs.size() - tail - head)}},
               Selection::range(moved(selection.anchor), moved(selection.caret)));

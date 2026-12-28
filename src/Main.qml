@@ -107,7 +107,8 @@ ApplicationWindow {
         function onReplaced(count) { win.replaced = finder.error === "" ? count : -1 }
         function onChanged() { win.replaced = -1 }
         function onAllSelected() {
-            if (editor.carets < finder.count)
+            // Empty ones beside another become one with it.
+            if (finder.tooMany())
                 workspace.setNotice(qsTr("There are too many matches: the first %1 are selected.").arg(win.number(editor.carets)))
             win.closeBar()
         }
@@ -194,6 +195,7 @@ ApplicationWindow {
                     currentIndex: workspace.currentIndex
                     highlightMoveDuration: 0
                     onCurrentIndexChanged: positionViewAtIndex(currentIndex, ListView.Contain)
+                    onWidthChanged: positionViewAtIndex(currentIndex, ListView.Contain)
                     WheelHandler {
                         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
                         orientation: Qt.Vertical

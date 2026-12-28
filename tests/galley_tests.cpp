@@ -3476,6 +3476,10 @@ private slots:
         e.view.select(Selection::range(4, 7));
         e.key(Qt::Key_Tab);
         QCOMPARE(e.text(), QByteArray("one\n    two"));
+        Editing words("a\nb a\na");
+        words.view.selectAllOf({{0, 1}, {4, 5}, {6, 7}});
+        words.key(Qt::Key_Tab);
+        QCOMPARE(words.text(), QByteArray("    \nb   \n    "));
     }
 
     void aNewLineInAColumnGoesInEveryRow() {
@@ -3836,6 +3840,144 @@ private slots:
         QTRY_VERIFY(!workspace.current()->loading());
         QCOMPARE(workspace.current()->text().size(), 9 * 1024 * 1024 + 4);
         QVERIFY(workspace.current()->dirty());
+    }
+
+    void aFilterCanPrintMoreThanItGot() {
+        Editing e("a\nb\nc\nd\n");
+        Selection s = Selection::range(4, 6);
+        s.others = {{0, 2}};
+        e.view.select(s);
+        e.view.replaceSelectionOrAll("a\na\nc\nc\n");
+        QCOMPARE(e.text(), QByteArray("a\na\nb\nc\nc\nd\n"));
+        e.document.undo();
+        e.view.select(s);
+        e.view.replaceSelectionOrAll("1\n2\n3\n"); // no telling whose
+        QCOMPARE(e.text(), QByteArray("1\nb\n2\n3\nd\n"));
+        e.document.undo();
+        Selection words = Selection::range(4, 5); // a list for them, not a text
+        words.others = {{0, 1}};
+        e.view.select(words);
+        e.view.replaceSelectionOrAll("1\n2\n3\n4\n");
+        QCOMPARE(e.text(), QByteArray("1\nb\n2\nd\n"));
+    }
+
+    void aWheelNotchIsThreeLines() {
+        Editing e(QByteArray("line\n").repeated(500));
+        const auto turn = [&](QPoint pixels, Qt::ScrollPhase phase) {
+            const double before = e.view.scrollY();
+            QWheelEvent wheel({50, 50}, {50, 50}, pixels, {0, -120}, Qt::NoButton, Qt::NoModifier, phase, false);
+            QCoreApplication::sendEvent(&e.view, &wheel);
+            return e.view.scrollY() - before;
+        };
+        const double notch = turn({}, Qt::NoScrollPhase);
+        QVERIFY(notch > 40);
+        QCOMPARE(turn({0, -15}, Qt::NoScrollPhase), notch); // as sway sends it
+        QCOMPARE(turn({0, -15}, Qt::ScrollUpdate), 15.0);   // a touchpad
+    }
+
+    void aDropIntoAnotherTextTakesNothingFromIt() {
+        Editing e("0123456789\nend\n");
+        struct Dropped : EditorView {
+            using EditorView::dropEvent;
+        };
+        // Nothing is being dragged from this text, as after a reload.
+        QMimeData mime;
+        mime.setText("beta");
+        QDropEvent drop(QPointF(100, 5), Qt::CopyAction | Qt::MoveAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        (e.view.*(&Dropped::dropEvent))(&drop);
+        QCOMPARE(e.text().size(), 19);
+        QVERIFY(e.text().contains("beta") && e.text().endsWith("\nend\n"));
+    }
+
+    void aDeletedFileThatComesBackIsNoConflict() {
+        for (const bool crashed : {false, true}) {
+            QTemporaryDir dir;
+            const QString path = dir.path() + "/file";
+            QVERIFY(write(path, "one\n"));
+            Document first(dir.path() + "/document"), second(dir.path() + "/copy");
+            first.open(path);
+            first.apply({{0, 0, "my "}}, Selection::at(3));
+            QVERIFY(QFile::rename(path, path + ".away"));
+            first.checkDisk();
+            QVERIFY(first.dirty() && !first.conflict());
+            Document *document = &first;
+            if (crashed) {
+                first.syncNow();
+                QVERIFY(QDir().mkpath(dir.path() + "/copy"));
+                for (const QString &name : QDir(first.folder()).entryList(QDir::Files))
+                    QVERIFY(QFile::copy(first.folder() + "/" + name, second.folder() + "/" + name));
+                QVERIFY(second.restore());
+                QVERIFY(second.dirty());
+                document = &second;
+            }
+            QVERIFY(QFile::rename(path + ".away", path));
+            document->checkDisk();
+            QVERIFY(!document->conflict());
+            QVERIFY(document->dirty());
+            document->undo();
+            QVERIFY(!document->dirty());
+            document->redo();
+            QVERIFY(QFile::remove(path));
+            document->checkDisk();
+            QVERIFY(write(path, "another\n")); // but this is one
+            document->checkDisk();
+            QVERIFY(document->conflict());
+        }
+    }
+
+    void aLargeFileGoesOnWhereItWas() {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/large";
+        QByteArray bytes;
+        for (int i = 0; i < 300000; ++i)
+            bytes += QByteArray::number(i) + " of a large file, with some text\n";
+        QVERIFY(bytes.size() > Document::LargeFile && write(path, bytes));
+        Workspace workspace(dir.path() + "/state");
+        workspace.restoreSession();
+        EditorView view;
+        view.setSize({600, 400});
+        connect(&workspace, &Workspace::currentChanged, &view, [&] { view.setDocument(workspace.current()); });
+        connect(&workspace, &Workspace::goToLine, &view, &EditorView::goToLine);
+        Document *document = workspace.openPath(path, 200000);
+        QVERIFY(document->loading());
+        workspace.openPath(path, 250000); // asked again before it is there
+        QCOMPARE(workspace.count(), 1);
+        QTRY_VERIFY(!document->loading());
+        QTRY_COMPARE(view.caretLine(), 250000);
+        const double y = view.scrollY();
+        QVERIFY(y > 1000);
+        workspace.close(0);
+        workspace.reopenClosed();
+        QVERIFY(workspace.current()->loading());
+        QTRY_VERIFY(!workspace.current()->loading());
+        QCOMPARE(view.caretLine(), 250000);
+        QCOMPARE(view.scrollY(), y);
+        view.setDocument(nullptr);
+    }
+
+    void emptyMatchesAreNotTooMany() {
+        Editing e("foo bar\nfoo\n");
+        Finder finder;
+        finder.setView(&e.view);
+        finder.setActive(true);
+        finder.setRegex(true);
+        finder.setPattern("\\w*");
+        QTRY_VERIFY(!finder.busy());
+        QSignalSpy selected(&finder, &Finder::allSelected);
+        finder.selectAll();
+        QCOMPARE(selected.count(), 1);
+        QVERIFY(e.view.carets() < finder.count());
+        QVERIFY(!finder.tooMany());
+    }
+
+    void lettersStandOnOneLineWhateverIsBesideThem() {
+        const TypeMetrics metrics = TypeMetrics::make({}, 14, 1.35, true, 1, 4);
+        const auto base = [&](const QByteArray &bytes) {
+            const ShapedLine line(bytes, metrics);
+            const QTextLine text = line.runs().front().layout->lineAt(0);
+            return text.y() + text.ascent();
+        };
+        QCOMPARE(base("EEEE \u6f22\u5b57"), base("EEEE abc"));
     }
 
     void aStringInTomlEndsWithItsLine() {

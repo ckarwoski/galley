@@ -106,6 +106,7 @@ public:
 
     void select(const Selection &selection, bool center = false);
     // The last of them is the one that is kept in view.
+    static constexpr qint64 MostCarets = 10000;
     void selectAllOf(const std::vector<Range> &ranges);
     // The selection as stretches of text, from top to bottom: a column gives
     // one for each of its rows.
@@ -264,6 +265,8 @@ private:
     void restyle();
     void recolor();
     bool caretInSight() const;
+    // Back to where there is something, once all of the text is there.
+    void keepScroll();
     // follow keeps the caret in sight if it was.
     void updateMetrics(bool follow = true);
     void textChanged();
@@ -318,6 +321,7 @@ private:
     bool m_mayDragText = false;
     bool m_droppedHere = false;
     Range m_draggedText;
+    Text m_draggedFrom; // the text it was in then
     QPointF m_dragFrom;
     qint64 m_dropAt = -1; // where text being dragged would go
     Unit m_dragUnit = Unit::Character;

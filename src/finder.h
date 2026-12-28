@@ -51,6 +51,8 @@ public:
     bool replacing() const;
     int count() const { return m_matches ? int(m_matches->size()) : 0; }
     bool more() const { return m_more; }
+    // More than can be selected at once.
+    Q_INVOKABLE bool tooMany() const { return count() > EditorView::MostCarets; }
     // Which match is selected, from 1; 0 when none is.
     int position() const;
     QString error() const { return m_error; }

@@ -138,6 +138,7 @@ TypeMetrics TypeMetrics::make(const QString &family, double size, double lineHei
     }
     metrics.font = font;
     const QFontMetricsF real(font);
+    metrics.ascent = real.ascent();
     metrics.height = std::ceil(size * lineHeight * ratio) / ratio;
     metrics.height = std::max(metrics.height, std::ceil((real.ascent() + real.descent()) * ratio * 0.9) / ratio);
     metrics.baseline = metrics.snap((metrics.height - real.ascent() - real.descent()) / 2);
@@ -160,7 +161,9 @@ void ShapedLine::add(double x, const QString &text, const TypeMetrics &metrics,
     QTextLine line = layout->createLine();
     if (line.isValid()) {
         line.setLineWidth(1e7);
-        line.setPosition({0, 0});
+        // Characters from another font can reach higher, and the others would
+        // move down to make room.
+        line.setPosition({0, metrics.ascent - line.ascent()});
     }
     layout->endLayout();
     m_runs.push_back({x, std::move(layout)});
