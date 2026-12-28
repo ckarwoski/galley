@@ -3861,11 +3861,26 @@ private slots:
         QCOMPARE(e.text(), QByteArray("1\nb\n2\nd\n"));
     }
 
+    void linesFromAFilterEndLikeTheOthers() {
+        Editing e("a\r\nb\r\nc\r\nd\r\n");
+        Selection s = Selection::range(6, 9);
+        s.others = {{0, 3}};
+        e.view.select(s);
+        e.view.replaceSelectionOrAll("1\n2\n3\n4\n");
+        QCOMPARE(e.text(), QByteArray("1\r\n2\r\nb\r\n3\r\n4\r\nd\r\n"));
+        e.document.undo();
+        e.view.select(s);
+        e.view.replaceSelectionOrAll("a\r\na\r\nc\r\nc\r\n");
+        QCOMPARE(e.text(), QByteArray("a\r\na\r\nb\r\nc\r\nc\r\nd\r\n"));
+    }
+
     void aWheelNotchIsThreeLines() {
         Editing e(QByteArray("line\n").repeated(500));
-        const auto turn = [&](QPoint pixels, Qt::ScrollPhase phase) {
+        quint64 now = 0;
+        const auto turn = [&](QPoint pixels, Qt::ScrollPhase phase, int angle = -120) {
             const double before = e.view.scrollY();
-            QWheelEvent wheel({50, 50}, {50, 50}, pixels, {0, -120}, Qt::NoButton, Qt::NoModifier, phase, false);
+            QWheelEvent wheel({50, 50}, {50, 50}, pixels, {0, angle}, Qt::NoButton, Qt::NoModifier, phase, false);
+            wheel.setTimestamp(now += 5);
             QCoreApplication::sendEvent(&e.view, &wheel);
             return e.view.scrollY() - before;
         };
@@ -3873,6 +3888,18 @@ private slots:
         QVERIFY(notch > 40);
         QCOMPARE(turn({0, -15}, Qt::NoScrollPhase), notch); // as sway sends it
         QCOMPARE(turn({0, -15}, Qt::ScrollUpdate), 15.0);   // a touchpad
+        now += 5000; // a TrackPoint
+        QCOMPARE(turn({0, -10}, Qt::NoScrollPhase), 10.0);
+        double slowly = 0;
+        for (const auto [pixels, angle] : {std::pair{-1, -16}, {-2, -19}, {-1, -14}, {0, -4}, {-3, -34}})
+            slowly += turn({0, pixels}, Qt::NoScrollPhase, angle);
+        QCOMPARE(slowly, 7.0);
+        QCOMPARE(turn({}, Qt::NoScrollPhase), notch); // and a wheel again
+        now += 5000; // a wheel with finer steps
+        double finely = 0;
+        for (int i = 0; i < 8; ++i)
+            finely += turn({0, -2}, Qt::NoScrollPhase, -15);
+        QVERIFY(std::abs(finely - notch) < 5);
     }
 
     void aDropIntoAnotherTextTakesNothingFromIt() {

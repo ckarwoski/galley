@@ -336,5 +336,9 @@ private:
     int m_blinks = 0;
     bool m_caretShown = true;
     double m_wheel = 0;
+    // What the scrolling under way came to, both ways of counting it.
+    double m_turnedAngle = 0, m_turnedPixels = 0;
+    quint64 m_turnedAt = 0;
+    bool byNotches(const QWheelEvent *event);
     QString m_preedit;
 };

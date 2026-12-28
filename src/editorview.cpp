@@ -1263,11 +1263,13 @@ void EditorView::replaceSelectionOrAll(const QByteArray &with) {
             else
                 had.back() += parts.size() - lines;
         }
+        // Tools that know nothing of \r\n end their lines like this text.
+        const QByteArray newline = with.contains("\r\n") ? "\n" : m_document->newline();
         QList<QByteArray> pieces;
         qsizetype next = 0;
         for (size_t i = 0; i < had.size(); ++i) {
             const qsizetype count = had[i];
-            QByteArray piece = parts.mid(next, count).join('\n');
+            QByteArray piece = parts.mid(next, count).join(newline);
             if (piece.endsWith('\r'))
                 piece.chop(1);
             if (ended[i] && next < parts.size())
@@ -2222,6 +2224,25 @@ void EditorView::dropEvent(QDropEvent *event) {
     apply({{pos, 0, bytes}}, Selection::range(pos, pos + bytes.size()));
 }
 
+// Touchpads say how far to go, and that a scroll begins and ends. So do
+// TrackPoints, but without the beginning and end. For a wheel some compositors
+// send pixels too, but fewer than anyone wants. Nothing tells it from the
+// TrackPoint but that Qt makes 12 of each pixel where a notch of 120 is about
+// 15; rounding hides that in one small step, but not in several.
+bool EditorView::byNotches(const QWheelEvent *event) {
+    const QPoint pixels = event->pixelDelta(), angle = event->angleDelta();
+    if (event->phase() != Qt::NoScrollPhase)
+        return pixels.isNull();
+    if (event->timestamp() - m_turnedAt > 1000)
+        m_turnedAngle = m_turnedPixels = 0;
+    m_turnedAt = event->timestamp();
+    if (pixels.isNull())
+        return m_turnedPixels == 0 || angle.manhattanLength() >= 120;
+    m_turnedAngle += angle.manhattanLength();
+    m_turnedPixels += pixels.manhattanLength();
+    return m_turnedAngle > 0 && m_turnedAngle < 10 * m_turnedPixels;
+}
+
 void EditorView::wheelEvent(QWheelEvent *event) {
     m_shiftAlone = false;
     m_shiftTapped = 0;
@@ -2233,10 +2254,8 @@ void EditorView::wheelEvent(QWheelEvent *event) {
         }
         return event->accept();
     }
-    // Touchpads say how far to go, and that a scroll begins and ends. For a
-    // wheel some compositors send pixels too, but fewer than anyone wants.
     QPointF by = event->pixelDelta();
-    if (by.isNull() || (event->phase() == Qt::NoScrollPhase && !event->angleDelta().isNull()))
+    if (byNotches(event))
         by = QPointF(event->angleDelta()) / 120 * 3 * m_metrics.height;
     if (event->modifiers() & Qt::ShiftModifier && by.x() == 0)
         by = {by.y(), 0};
