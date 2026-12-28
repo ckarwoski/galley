@@ -234,6 +234,26 @@ void EditorView::setDocument(Document *document) {
                              emit caretMoved();
                              reveal();
                          })
+                      << connect(document, &Document::rereading, this, [this](const std::vector<Change> &changes) {
+                             m_caretSeen = caretInSight();
+                             const qint64 at = std::clamp<qint64>(qint64((scrollY() - Padding) / m_metrics.height), 0, rowCount() - 1);
+                             const qint64 pos = posAt(Spot{at, 0});
+                             const bool within = std::ranges::any_of(changes, [&](const Change &c) {
+                                 return pos > c.pos && pos < c.pos + c.removed;
+                             });
+                             m_topPos = within ? -1 : Shifts(changes).moved(pos, false);
+                             m_topPast = scrollY() - double(at) * m_metrics.height;
+                         })
+                      << connect(document, &Document::reread, this, [this] {
+                             m_typing = false;
+                             m_wantedX.clear();
+                             // The reader stays at what was being read.
+                             if (m_topPos >= 0)
+                                 scrollTo(scrollX(), double(spotOf(m_topPos).row) * m_metrics.height + m_topPast);
+                             emit caretMoved();
+                             if (m_caretSeen)
+                                 reveal();
+                         })
                       << connect(document, &Document::loaded, this, [this] {
                              m_metricsStale = true; // the tab size may differ
                              textChanged();
@@ -1249,8 +1269,8 @@ void EditorView::replaceSelectionOrAll(const QByteArray &with) {
         }
         const qsizetype lines = std::accumulate(had.begin(), had.end(), qsizetype(0));
         QList<QByteArray> parts = with.split('\n');
-        // The newline that tools end with, unless it ends a line of its own.
-        if ((parts.size() > lines || ended.back()) && parts.last().isEmpty())
+        // The newline that tools end with, or nothing at all.
+        if (parts.last().isEmpty())
             parts.removeLast();
         // More lines than there were: nothing of a text is dropped, but of a
         // list for pieces of lines what is left over is. So many for each line

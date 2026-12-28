@@ -3861,6 +3861,96 @@ private slots:
         QCOMPARE(e.text(), QByteArray("1\nb\n2\nd\n"));
     }
 
+    void aFilterWithoutOutputLeavesNoLine() {
+        Editing e("a1\nb2\nc3\nd4\n");
+        Selection s = Selection::range(6, 7);
+        s.others = {{0, 3}};
+        e.view.select(s);
+        e.view.replaceSelectionOrAll("");
+        QCOMPARE(e.text(), QByteArray("b2\n3\nd4\n"));
+        e.document.undo();
+        s.others = {{0, 3}, {3, 6}};
+        e.view.select(s);
+        e.view.replaceSelectionOrAll("x\n");
+        QCOMPARE(e.text(), QByteArray("x\n3\nd4\n"));
+    }
+
+    void readingGoesOnWhenTheFileGrows() {
+        QByteArray bytes;
+        for (int i = 0; i < 1000; ++i)
+            bytes += "line " + QByteArray::number(i) + "\n";
+        for (const bool wrapped : {false, true}) {
+            Editing e(bytes);
+            e.view.setWrap(wrapped);
+            const QString path = e.dir.path() + "/file";
+            e.view.select(Selection::at(3));
+            QWheelEvent wheel({50, 50}, {50, 50}, {}, {0, -120 * 50}, Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+            QCoreApplication::sendEvent(&e.view, &wheel);
+            const double y = e.view.scrollY();
+            QVERIFY(y > 1000);
+            QVERIFY(write(path, bytes + "more\n"));
+            e.document.checkDisk();
+            QVERIFY(e.text().endsWith("more\n"));
+            QCOMPARE(e.view.scrollY(), y);
+            QVERIFY(write(path, "new\nnew\n" + bytes + "more\n")); // the same lines, further down
+            e.document.checkDisk();
+            QVERIFY(e.text().startsWith("new\nnew\n"));
+            const double row = (e.view.scrollY() - y) / 2;
+            QVERIFY(row > 10 && row < 40);
+            QVERIFY(write(path, "short\n"));
+            e.document.checkDisk();
+            QCOMPARE(e.view.scrollY(), 0.0);
+        }
+    }
+
+    void aCleanFileDeletedBeforeARestartIsNoConflict() {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/file";
+        QVERIFY(write(path, "one\n"));
+        {
+            Workspace workspace(dir.path() + "/state");
+            workspace.restoreSession();
+            Document *document = workspace.openPath(path);
+            QVERIFY(QFile::remove(path));
+            document->checkDisk();
+            QVERIFY(document->dirty());
+            document->apply({{0, 0, "my "}}, Selection::at(3));
+        }
+        QVERIFY(write(path, "one\n"));
+        Workspace workspace(dir.path() + "/state");
+        workspace.restoreSession();
+        QCOMPARE(workspace.current()->text().bytes(), QByteArray("my one\n"));
+        QVERIFY(workspace.current()->dirty() && !workspace.current()->conflict());
+        workspace.current()->undo();
+        QVERIFY(!workspace.current()->dirty());
+    }
+
+    void everyLargeFileGoesToItsLine() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/a", QByteArray("a large file\n").repeated(800000)));
+        QVERIFY(write(dir.path() + "/b", QByteArray("a large file\n").repeated(800000)));
+        Workspace workspace(dir.path() + "/state");
+        workspace.restoreSession();
+        EditorView view;
+        view.setSize({600, 400});
+        connect(&workspace, &Workspace::currentChanged, &view, [&] { view.setDocument(workspace.current()); });
+        connect(&workspace, &Workspace::goToLine, &view, &EditorView::goToLine);
+        Document *a = workspace.openPath(dir.path() + "/a", 300000), *b = workspace.openPath(dir.path() + "/b", 200000);
+        QTRY_VERIFY(!a->loading() && !b->loading());
+        QCOMPARE(view.caretLine(), 200000);
+        workspace.setCurrentIndex(0);
+        QTRY_VERIFY(view.scrollY() > 1000);
+        QCOMPARE(view.caretLine(), 300000);
+        view.goToLine(5); // and only the first time
+        workspace.setCurrentIndex(1);
+        QCoreApplication::processEvents();
+        QCOMPARE(view.caretLine(), 200000);
+        workspace.setCurrentIndex(0);
+        QCoreApplication::processEvents();
+        QCOMPARE(view.caretLine(), 5);
+        view.setDocument(nullptr);
+    }
+
     void linesFromAFilterEndLikeTheOthers() {
         Editing e("a\r\nb\r\nc\r\nd\r\n");
         Selection s = Selection::range(6, 9);

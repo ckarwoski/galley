@@ -106,6 +106,7 @@ private:
     void openFailed(const QString &message);
     // Once the text is there.
     void goToLineOf(Document *document, qint64 line);
+    void goToLineNow(Document *document, qint64 line);
     // The folders that tell a file from others with its name, when there are any.
     QString placeOf(const Document *document) const;
     void placesChanged();
@@ -121,6 +122,7 @@ private:
     int m_current = -1;
     QString m_message;
     bool m_notice = false;
+    QHash<const Document *, qint64> m_lines; // to go to when they are first shown
     QStringList m_failures; // of the files being opened together
     // As in the session, the last one closed last. Only those closed without
     // saving have an id, which names their recovery files.

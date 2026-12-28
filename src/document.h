@@ -165,6 +165,9 @@ signals:
     void stateChanged();
     void indentChanged();
     void selectionRestored();
+    // The file is read again: just before the text changes like this, and after.
+    void rereading(const std::vector<Change> &changes);
+    void reread();
     void loaded();
     void saved();
     // The file is not what it was when the document last read it.

@@ -1111,13 +1111,13 @@ void Document::checkDisk() {
         if (std::exchange(m_conflict, false))
             emit stateChanged();
         if (m_everSaved) {
+            // One that starts here begins with what the file held.
+            if (m_journalFd < 0)
+                startJournal();
             m_everSaved = false;
             m_away = true;
             m_stamp = now;
-            if (m_journalFd >= 0)
-                record(payload(Touched, m_path, now));
-            else
-                startJournal();
+            record(payload(Touched, m_path, now));
             updateDirty();
         }
         return;
@@ -1209,6 +1209,7 @@ void Document::loadTheirs() {
     m_stamp = now;
     m_everSaved = true;
     m_away = false;
+    emit rereading({{head, oldEnd - head, theirs.size() - tail - head}});
     if (head < shorter || theirs.size() != mine.size())
         apply({{head, oldEnd - head, theirs.mid(head, theirs.size() - tail - head)}},
               Selection::range(moved(selection.anchor), moved(selection.caret)));
@@ -1219,5 +1220,5 @@ void Document::loadTheirs() {
     recordSaved();
     updateDirty();
     emit stateChanged();
-    emit selectionRestored();
+    emit reread();
 }

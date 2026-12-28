@@ -295,6 +295,11 @@ private:
     bool m_metricsStale = true;
     double m_gutter = 0;
     mutable double m_widest = 0;
+    // Where the file being read again was: the text at the top, or -1 when that
+    // is what changes, how far it is scrolled past it, and if the caret shows.
+    qint64 m_topPos = -1;
+    double m_topPast = 0;
+    bool m_caretSeen = false;
     bool m_unmeasured = true; // no line has been drawn yet that says how wide it gets
     mutable QCache<QByteArray, std::shared_ptr<ShapedLine>> m_shaped{1000};
     int m_epoch = 0; // changes when no drawn text can be kept

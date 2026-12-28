@@ -61,6 +61,11 @@ Workspace::Workspace(const QString &stateFolder, FilePicker *picker, QObject *pa
     if (const QString runtime = qEnvironmentVariable("XDG_RUNTIME_DIR"); !runtime.isEmpty())
         m_memory = runtime + "/galley-recovery/"
                    + QCryptographicHash::hash(QFileInfo(m_state).absoluteFilePath().toUtf8(), QCryptographicHash::Sha1).toHex().left(12);
+    // Once the view has it too.
+    connect(this, &Workspace::currentChanged, this, [this] {
+        if (const qint64 line = m_lines.take(current()); line > 0)
+            emit goToLine(line);
+    }, Qt::QueuedConnection);
     m_saveSession.setSingleShot(true);
     m_saveSession.setInterval(500);
     connect(&m_saveSession, &QTimer::timeout, this, &Workspace::saveSession);
@@ -365,12 +370,21 @@ void Workspace::goToLineOf(Document *document, qint64 line) {
     if (line <= 0)
         return;
     if (!document->loading())
-        emit goToLine(line);
+        goToLineNow(document, line);
     else
-        connect(document, &Document::loaded, this, [this, document, line] {
-            if (current() == document)
-                emit goToLine(line);
-        }, Qt::SingleShotConnection);
+        connect(document, &Document::loaded, this, [this, document, line] { goToLineNow(document, line); }, Qt::SingleShotConnection);
+}
+
+void Workspace::goToLineNow(Document *document, qint64 line) {
+    m_lines.remove(document);
+    if (current() == document) {
+        emit goToLine(line);
+        return;
+    }
+    // A view has to scroll there, and it has another one now.
+    const Text &text = document->text();
+    document->selection = Selection::at(text.lineStart(std::clamp<qint64>(line, 1, text.lineCount()) - 1));
+    m_lines[document] = line;
 }
 
 void Workspace::openUrls(const QList<QUrl> &urls) {
@@ -447,6 +461,7 @@ void Workspace::remove(int index) {
         return;
     beginRemoveRows({}, index, index);
     m_documents.removeAt(index);
+    m_lines.remove(document);
     endRemoveRows();
     placesChanged();
     // Unsaved text, or a tab closed before its own was read back.
