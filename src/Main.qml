@@ -718,22 +718,22 @@ ApplicationWindow {
                     anchors.rightMargin: 16
                     spacing: win.narrow ? 12 : 20
 
-                    StatusLabel {
+                    StatusText {
                         objectName: "position"
                         text: qsTr("Line %1, column %2").arg(win.number(editor.caretLine)).arg(win.number(editor.caretColumn))
                     }
-                    StatusLabel {
+                    StatusText {
                         visible: editor.columnMode
                         color: theme.accent
                         text: qsTr("Column, %Ln lines", "", editor.selectedLines)
                     }
-                    StatusLabel {
+                    StatusText {
                         objectName: "carets"
                         visible: editor.carets > 1
                         color: theme.accent
                         text: qsTr("%Ln carets", "", editor.carets)
                     }
-                    StatusLabel {
+                    StatusText {
                         objectName: "selected"
                         visible: editor.selectedBytes > 0
                         text: editor.selectedCharacters >= 0 ? qsTr("%Ln characters selected", "", editor.selectedCharacters)
@@ -741,6 +741,7 @@ ApplicationWindow {
                     }
                     StatusLabel {
                         Layout.fillWidth: true
+                        Layout.preferredWidth: 0
                         horizontalAlignment: Text.AlignRight
                         elide: Text.ElideMiddle
                         textFormat: Text.PlainText
@@ -801,6 +802,14 @@ ApplicationWindow {
         color: win.dim
     }
 
+    // Gives way to the buttons when there is little room, after the path has.
+    component StatusText: StatusLabel {
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        Layout.maximumWidth: Math.ceil(implicitWidth)
+        elide: Text.ElideRight
+    }
+
     component StatusButton: StatusLabel {
         id: statusButton
         property string tip: ""
@@ -832,6 +841,8 @@ ApplicationWindow {
         Accessible.checked: ticked
         contentItem: RowLayout {
             spacing: 0
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
             opacity: editItem.enabled ? 1 : 0.4
             Label {
                 Layout.preferredWidth: win.px(22)
@@ -841,6 +852,7 @@ ApplicationWindow {
             }
             Label {
                 Layout.fillWidth: true
+                horizontalAlignment: Text.AlignLeft // which is right when mirrored
                 text: editItem.text
                 font.pixelSize: win.px(13)
                 elide: Text.ElideRight
@@ -1164,6 +1176,9 @@ ApplicationWindow {
         modal: true
         focus: true
         padding: 24
+        // Keys pressed while it fades would be lost, or go to the wrong place.
+        enter: Transition {}
+        exit: Transition {}
         Overlay.modal: Rectangle { color: Qt.rgba(0, 0, 0, 0.55) }
         onOpened: if (safest) safest.forceActiveFocus(Qt.TabFocusReason)
         onClosed: editor.forceActiveFocus()
@@ -1241,6 +1256,8 @@ ApplicationWindow {
         modal: true
         focus: true
         padding: 24
+        enter: Transition {}
+        exit: Transition {}
         height: Math.min(implicitHeight, win.height - 32)
         Overlay.modal: Rectangle { color: Qt.rgba(0, 0, 0, 0.55) }
         onOpened: helpFlick.forceActiveFocus()
@@ -1274,7 +1291,7 @@ ApplicationWindow {
                         color: theme.accent
                     }
                     Label {
-                        width: win.px(260)
+                        width: Math.min(win.px(260), Math.max(win.px(60), win.width - win.px(150) - 12 - 2 * help.padding - 8))
                         text: modelData[1]
                         font.pixelSize: win.px(13)
                         wrapMode: Text.Wrap

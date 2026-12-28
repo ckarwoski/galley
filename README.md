@@ -76,7 +76,7 @@ Without a family it uses the desktop's monospace font; Font, under Aa in the sta
 
 ## More languages
 
-Galley colors with TextMate grammars. Put one, as JSON, in `~/.config/galley/grammars/` and restart: it shows up in the language menu, and its `fileTypes`, extensions or whole names like `Dockerfile`, say which files it is for. A grammar for a language Galley has replaces its own. The ones it comes with are listed, with their licenses, in [src/grammars](src/grammars/README.md).
+Galley colors with TextMate grammars. Put one, as JSON, in `~/.config/galley/grammars/` and restart: it shows up in the language menu, and its `fileTypes`, extensions or whole names like `Dockerfile`, say which files it is for, before Galley's own choice. A grammar for a language Galley has replaces its own. The ones it comes with are listed, with their licenses, in [src/grammars](src/grammars/README.md).
 
 ## Limits
 

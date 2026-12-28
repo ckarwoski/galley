@@ -139,5 +139,5 @@ private:
     std::map<StateNode, int> m_stateIds;
     int m_root = -1;
     quint64 m_passes = 0;
-    int m_depth = 0;
+    int m_depth = 0, m_nested = 0; // how deep in captures, and how many on this line
 };

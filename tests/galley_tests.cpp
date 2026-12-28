@@ -3453,6 +3453,344 @@ private slots:
         QTest::mouseRelease(window, Qt::LeftButton, {}, below);
     }
 
+    void wholeLineSelectionsAreFilteredWhole() {
+        Editing e("b\na\nkeep\nd\nc\n");
+        Selection s = Selection::range(9, 13);
+        s.others = {{0, 4}};
+        e.view.select(s);
+        QCOMPARE(e.view.selectedText(), QByteArray("b\na\nd\nc\n"));
+        e.view.replaceSelectionOrAll("# b\n# a\n# d\n# c\n");
+        QCOMPARE(e.text(), QByteArray("# b\n# a\nkeep\n# d\n# c\n"));
+        e.document.undo();
+        e.view.select(s);
+        e.view.replaceSelectionOrAll("a\nb\nc\nd\n");
+        QCOMPARE(e.text(), QByteArray("a\nb\nkeep\nc\nd\n"));
+        e.document.undo();
+        e.view.select(s);
+        e.view.replaceSelectionOrAll("one\n"); // fewer than there were
+        QCOMPARE(e.text(), QByteArray("one\nkeep\n"));
+    }
+
+    void theLastLineIsIndentedWithoutItsEnd() {
+        Editing e("one\ntwo");
+        e.view.select(Selection::range(4, 7));
+        e.key(Qt::Key_Tab);
+        QCOMPARE(e.text(), QByteArray("one\n    two"));
+    }
+
+    void aNewLineInAColumnGoesInEveryRow() {
+        Editing e("one\ntwo\nthree\n");
+        e.column(0, 1, 2, 1);
+        e.key(Qt::Key_Return);
+        QCOMPARE(e.text(), QByteArray("o\nne\nt\nwo\nt\nhree\n"));
+    }
+
+    void undoForgetsWhereUpAndDownWereGoing() {
+        Editing e("ab\n0123456789\n0123456789\n");
+        e.view.select(Selection::at(1));
+        e.key(Qt::Key_Q, {}, "q");
+        e.view.select(Selection::at(14));
+        e.key(Qt::Key_Up);
+        e.document.undo();
+        QCOMPARE(e.document.selection.caret, 1);
+        e.key(Qt::Key_Down);
+        QCOMPARE(e.document.selection.caret, 4);
+    }
+
+    void twoCommentsOnALineAreNotOne() {
+        Editing e("/* a */ color: red; /* b */\n");
+        e.document.chooseLanguage("css");
+        e.view.toggleComment();
+        QCOMPARE(e.text(), QByteArray("/* /* a *\\/ color: red; /* b *\\/ */\n"));
+        e.view.toggleComment();
+        QCOMPARE(e.text(), QByteArray("/* a */ color: red; /* b */\n"));
+    }
+
+    void oneLineKeepsTheLineEndings() {
+        Editing e("one\r\ntwo\r\n");
+        e.view.selectAll();
+        e.view.insert("x");
+        e.view.insert("y");
+        e.document.undo();
+        QCOMPARE(e.text(), QByteArray("x"));
+        QVERIFY(e.document.crlf());
+    }
+
+    void pastedTextBringsItsIndentation() {
+        QTemporaryDir dir;
+        Document document(dir.path() + "/document");
+        document.apply({{0, 0, "a {\n\tb\n\tc\n}\n"}}, Selection::at(0));
+        QVERIFY(!document.softTabs);
+        Document other(dir.path() + "/other");
+        other.apply({{0, 0, "a"}}, Selection::at(0));
+        other.apply({{1, 0, ":\n  b\n  c\n"}}, Selection::at(0));
+        QCOMPARE(other.tabSize, 4);
+        QSignalSpy saved(&other, &Document::saved);
+        other.save(dir.path() + "/x.py");
+        QVERIFY(saved.wait());
+        QCOMPARE(other.tabSize, 2);
+        other.save(dir.path() + "/Makefile");
+        QVERIFY(saved.wait());
+        QVERIFY(!other.softTabs);
+        other.save(dir.path() + "/x.py");
+        QVERIFY(saved.wait());
+        QVERIFY(other.softTabs);
+    }
+
+    void aLongLineIsStillScrolledAfterItsTabWasLeft() {
+        Editing e(QByteArray(3000, 'x') + "\n");
+        e.view.goToLine(1);
+        e.key(Qt::Key_End);
+        const double x = e.view.scrollX();
+        QVERIFY(x > 1000);
+        QTemporaryDir dir;
+        Document other(dir.path() + "/document");
+        e.view.setDocument(&other);
+        e.view.setDocument(&e.document);
+        QCOMPARE(e.view.scrollX(), x);
+        // Larger text moves the caret, and what is shown with it.
+        for (const int size : {20, 21}) {
+            e.view.setProperty("fontSize", size);
+            const double caret = e.view.inputMethodQuery(Qt::ImCursorRectangle).toRectF().x();
+            QVERIFY(caret > 0 && caret < e.view.width());
+        }
+    }
+
+    void changesDuringACommandAreSeenAfterIt() {
+        Editing e("one\n");
+        e.document.setLocked(true);
+        QVERIFY(write(e.dir.path() + "/file", "theirs, longer\n"));
+        e.document.checkDisk();
+        QCOMPARE(e.text(), QByteArray("one\n"));
+        e.document.setLocked(false);
+        e.document.apply({{0, 0, "my "}}, Selection::at(3));
+        QTRY_VERIFY(e.document.conflict());
+        QCOMPARE(e.text(), QByteArray("my one\n"));
+    }
+
+    void aFilePutBackAsItWasIsNoConflict() {
+        Editing e("one\n");
+        const QString path = e.dir.path() + "/file";
+        e.document.apply({{0, 0, "my "}}, Selection::at(3));
+        QVERIFY(QFile::rename(path, path + ".backup"));
+        QVERIFY(write(path, "theirs, longer\n"));
+        e.document.checkDisk();
+        QVERIFY(e.document.conflict());
+        QVERIFY(QFile::remove(path) && QFile::rename(path + ".backup", path));
+        e.document.checkDisk();
+        QVERIFY(!e.document.conflict());
+    }
+
+    void aTouchedFileIsStillTheSavedOneAfterACrash() {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/file";
+        QVERIFY(write(path, "one\n"));
+        Document document(dir.path() + "/document");
+        document.open(path);
+        document.apply({{0, 0, "my "}}, Selection::at(3));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadWrite));
+        QVERIFY(file.setFileTime(QDateTime::currentDateTime().addSecs(60), QFileDevice::FileModificationTime));
+        file.close();
+        document.checkDisk();
+        document.syncNow();
+        QVERIFY(QDir().mkpath(dir.path() + "/copy"));
+        for (const QString &name : QDir(document.folder()).entryList(QDir::Files))
+            QVERIFY(QFile::copy(document.folder() + "/" + name, dir.path() + "/copy/" + name));
+        Document again(dir.path() + "/copy");
+        QVERIFY(again.restore());
+        QTRY_VERIFY(!again.loading());
+        QCOMPARE(again.text().bytes(), QByteArray("my one\n"));
+        QVERIFY(again.dirty());
+        again.undo();
+        QVERIFY(!again.dirty());
+    }
+
+    void aFileIsNoticedWhenItsFolderComesBack() {
+        QTemporaryDir dir;
+        const QString folder = dir.path() + "/a/b";
+        QVERIFY(QDir().mkpath(folder) && write(folder + "/file", "one\n"));
+        Workspace workspace(dir.path() + "/state");
+        workspace.restoreSession();
+        Document *document = workspace.openPath(folder + "/file");
+        QVERIFY(QDir(dir.path() + "/a").removeRecursively());
+        QTRY_VERIFY(document->dirty());
+        QTest::qWait(300);
+        QVERIFY(QDir().mkpath(folder) && write(folder + "/file", "two two\n"));
+        QTRY_VERIFY(document->conflict() || document->text().bytes() == "two two\n");
+    }
+
+    void everyDiscardedVersionCanBeReached() {
+        QTemporaryDir dir(QDir::currentPath() + "/versions-XXXXXX");
+        const QString path = dir.path() + "/file";
+        QVERIFY(write(path, "file\n"));
+        Workspace workspace(dir.path() + "/state");
+        workspace.restoreSession();
+        for (const QByteArray name : {"1 ", "2 ", "3 "}) {
+            Document *document = workspace.openPath(path);
+            document->apply({{0, 0, name}}, Selection::at(0));
+            workspace.closeWithoutSaving(document);
+        }
+        QByteArray seen;
+        for (int i = 0; i < 4; ++i) {
+            workspace.reopenClosed();
+            seen += workspace.current()->text().bytes().left(1);
+            workspace.reopenClosed(); // it is in the way of the next
+            workspace.closeWithoutSaving(workspace.current());
+        }
+        QCOMPARE(seen, QByteArray("3213"));
+    }
+
+    void aClosedFileGoesOnWhereItWas() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/file", "one\ntwo\nthree\n"));
+        Workspace workspace(dir.path() + "/state");
+        workspace.restoreSession();
+        Document *document = workspace.openPath(dir.path() + "/file");
+        document->chooseLanguage("lua");
+        document->chooseIndent(-8);
+        document->selection = Selection::at(6);
+        workspace.close(workspace.count() - 1);
+        workspace.reopenClosed();
+        QCOMPARE(workspace.current()->chosenLanguage(), QString("lua"));
+        QCOMPARE(workspace.current()->chosenIndent(), -8);
+        QCOMPARE(workspace.current()->selection.caret, 6);
+    }
+
+    void aColumnIsACaretAfterARestart() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/file", "one\ntwo\nthree\n"));
+        {
+            Workspace workspace(dir.path() + "/state");
+            workspace.restoreSession();
+            EditorView view;
+            view.setDocument(workspace.openPath(dir.path() + "/file"));
+            view.selectAll();
+            view.toggleColumn();
+            QVERIFY(view.document()->selection.column);
+        }
+        Workspace workspace(dir.path() + "/state");
+        workspace.restoreSession();
+        const Selection s = workspace.current()->selection;
+        QCOMPARE(s.anchor, s.caret);
+    }
+
+    void everyFileThatDoesNotOpenIsNamed() {
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.path() + "/a") && QDir().mkpath(dir.path() + "/b"));
+        Workspace workspace(dir.path() + "/state");
+        workspace.restoreSession();
+        workspace.openUrls({QUrl::fromLocalFile(dir.path() + "/a"), QUrl::fromLocalFile(dir.path() + "/b")});
+        QVERIFY(workspace.message().contains(dir.path() + "/a ") && workspace.message().contains(dir.path() + "/b "));
+        QCoreApplication::processEvents();
+        workspace.openPath(dir.path() + "/b");
+        QVERIFY(!workspace.message().contains(dir.path() + "/a "));
+    }
+
+    void twoTabsReplaceAtOnce() {
+        const QByteArray bytes = QByteArray("a line\n").repeated(2000);
+        Editing e(bytes);
+        QTemporaryDir dir;
+        auto other = std::make_unique<Document>(dir.path() + "/document");
+        other->apply({{0, 0, bytes}}, Selection::at(0));
+        auto closed = std::make_unique<Document>(dir.path() + "/closed");
+        closed->apply({{0, 0, bytes}}, Selection::at(0));
+        Finder finder;
+        finder.setView(&e.view);
+        finder.setActive(true);
+        finder.setPattern("a");
+        finder.setProperty("replacement", "b");
+        {
+            const Held held;
+            finder.replaceAll();
+            e.view.setDocument(closed.get());
+            QVERIFY(!finder.replacing());
+            finder.replaceAll();
+            e.view.setDocument(other.get());
+            closed.reset();
+            finder.replaceAll();
+            QVERIFY(finder.replacing());
+        }
+        const QByteArray after = QByteArray("b line\n").repeated(2000);
+        QTRY_COMPARE(other->text().bytes(), after);
+        QTRY_COMPARE(e.text(), after);
+        QTRY_VERIFY(!finder.replacing());
+        e.view.setDocument(nullptr);
+    }
+
+    void aLongLineAfterTheSeamIsSeen() {
+        // Past 64 MB, windows of 16 MB end at a line; here a short one follows,
+        // and then one longer than what is looked at around it.
+        constexpr qint64 Window = 16 * 1024 * 1024;
+        QByteArray bytes = QByteArray(1023, '.') + "\n";
+        bytes = bytes.repeated(66 * 1024);
+        const QByteArray seam = "first\nshort\n" + QByteArray(9000, 'x') + "end\n";
+        bytes.replace(Window - 6, seam.size(), seam);
+        SearchQuery query;
+        query.pattern = "first\\nshort\\nx+end";
+        query.regex = true;
+        const SearchResult result = searchText(Text::fromBytes(bytes), query, 10, nullptr, 0, nullptr);
+        QCOMPARE(result.matches.size(), size_t(0)); // more than 8 KB on is not looked at
+        query.pattern = "first\\nshort\\nx{4000}";
+        QCOMPARE(searchText(Text::fromBytes(bytes), query, 10, nullptr, 0, nullptr).matches.size(), size_t(1));
+        query.pattern = "first(?!\\nshort\\nx{1000})";
+        QCOMPARE(searchText(Text::fromBytes(bytes), query, 10, nullptr, 0, nullptr).matches.size(), size_t(0));
+    }
+
+    void theUsersGrammarsGoFirst() {
+        QTemporaryDir dir;
+        const auto put = [&](const QString &name, const QByteArray &json) { return write(dir.path() + "/" + name + ".json", json); };
+        QVERIFY(put("good", R"({"scopeName":"source.good","name":"Good","fileTypes":["docker-compose.yml","PKGBUILD"],"patterns":[]})"));
+        QVERIFY(put("shell", R"({"scopeName":"source.shell","name":"My Shell","fileTypes":["sh","ebuild"],"patterns":[]})"));
+        QVERIFY(put("yaml", R"({"scopeName":"source.yaml","name":"My YAML","fileTypes":["yml"],"patterns":[]})"));
+        QVERIFY(put("zzz", R"({"scopeName":"source.zzz","name":"ZZZ","fileTypes":["css"],"patterns":[]})"));
+        QVERIFY(put("lua", R"({"scopeName":"source.lua","name":"Broken Lua"})"));
+        QVERIFY(put("cap", R"x({"scopeName":"source.cap","name":"Cap","patterns":[{"match":"(\\w+)","captures":{
+            "0":{"patterns":[{"include":"$self"}]},"1":{"patterns":[{"include":"$self"}]}}}]})x"));
+        Languages languages(dir.path());
+        QCOMPARE(languages.detect("/x/docker-compose.yml", ""), QString("source.good"));
+        QCOMPARE(languages.detect("/x/PKGBUILD", ""), QString("source.good"));
+        QCOMPARE(languages.detect("/x/a.ebuild", ""), QString("shell"));
+        QCOMPARE(languages.find("shell")->name, QString("My Shell"));
+        QCOMPARE(languages.detect("/x/a.css", ""), QString("source.zzz"));
+        QCOMPARE(languages.detect("/x/a.yml", ""), QString("yaml"));
+        QCOMPARE(languages.detect("/x/roles/web/tasks/main.yml", ""), QString("ansible"));
+        QCOMPARE(languages.find("lua")->name, QString("Lua"));
+        std::vector<ScopedSpan> spans;
+        languages.tokenizer("lua")->tokenize(Tokenizer::Start, "local a = 1", true, &spans);
+        QVERIFY(spans.size() > 1);
+        QElapsedTimer timer;
+        timer.start();
+        const auto runaway = languages.tokenizer("source.cap");
+        for (int i = 0; i < 5; ++i)
+            runaway->tokenize(Tokenizer::Start, "one two three four five six", true, nullptr);
+        QVERIFY(timer.elapsed() < 5000);
+    }
+
+    void aStringInTomlEndsWithItsLine() {
+        QVERIFY(!scopesOf("toml", "a = \"open\nb = 1\n", "b").join(' ').contains("string"));
+        QVERIFY(!scopesOf("toml", "a = 'open\nb = 1\n", "b").join(' ').contains("string"));
+        QVERIFY(scopesOf("toml", "a = \"\"\"open\nb = 1\n", "b").join(' ').contains("string"));
+    }
+
+    void theLongestColoredLineCarriesOn() {
+        Editing e("/*" + QByteArray(4094, 'x') + "\nstill\n");
+        e.document.chooseLanguage("css");
+        QTRY_VERIFY(e.document.highlighter().line(1));
+        const auto line = e.document.highlighter().line(1);
+        QVERIFY(!line->empty());
+        QCOMPARE(line->front().style.role, e.document.highlighter().line(0)->front().style.role);
+    }
+
+    void theTextSizeIsFollowedFromAFolderMadeLater() {
+        QTemporaryDir dir;
+        Theme theme(dir.path() + "/config/current");
+        const double before = theme.property("textScale").toDouble();
+        QVERIFY(QDir().mkpath(dir.path() + "/config/current"));
+        QVERIFY(write(dir.path() + "/config/current/shell.toml", "[font]\nbase-size = 24\n"));
+        QTRY_VERIFY(theme.property("textScale").toDouble() > before);
+    }
+
     void windowLoadsAndAnswersTheKeyboard() {
         // A temp language and theme, so the test never depends on the desktop's.
         QTemporaryDir dir;

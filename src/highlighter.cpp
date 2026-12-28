@@ -173,11 +173,11 @@ void Highlighter::work(int milliseconds) {
     for (int done = 0; m_frontier < count; ++done) {
         if (done % 8 == 7 && timer.elapsed() >= milliseconds)
             return;
-        const qint64 next = m_text.lineStart(m_frontier + 1);
+        const qint64 next = m_text.lineStart(m_frontier + 1), end = m_text.lineEnd(m_frontier);
         const int state = m_states[size_t(m_frontier)];
         int after = state;
-        if (next - start <= LongestLine)
-            after = m_tokenizer->tokenize(state, m_text.read(start, m_text.lineEnd(m_frontier) - start), m_frontier == 0, nullptr);
+        if (end - start <= LongestLine)
+            after = m_tokenizer->tokenize(state, m_text.read(start, end - start), m_frontier == 0, nullptr);
         ++m_frontier;
         start = next;
         int &stored = m_states[size_t(m_frontier)];

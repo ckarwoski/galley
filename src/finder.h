@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QHash>
 #include <QObject>
 #include <QPointer>
 #include <QTimer>
@@ -46,7 +47,8 @@ public:
     bool inSelection() const { return !m_scope.empty(); }
     void setInSelection(bool v);
     bool busy() const { return m_busy; }
-    bool replacing() const { return m_replacing != nullptr; }
+    // In the document it shows now.
+    bool replacing() const;
     int count() const { return m_matches ? int(m_matches->size()) : 0; }
     bool more() const { return m_more; }
     // Which match is selected, from 1; 0 when none is.
@@ -87,7 +89,9 @@ private:
     QString m_error;
     std::shared_ptr<const std::vector<Match>> m_matches;
     std::shared_ptr<std::atomic<bool>> m_cancel;
-    std::shared_ptr<std::atomic<bool>> m_replacing; // cancels it; null when nothing is being replaced
+    // Cancels it, by the document it goes on in. One that is closed takes its
+    // own along.
+    QHash<const QObject *, std::shared_ptr<std::atomic<bool>>> m_replacing;
     QTimer m_later;
     qint64 m_from = 0; // where searching as you type starts from
 };

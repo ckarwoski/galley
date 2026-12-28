@@ -37,20 +37,20 @@ Languages::Languages(const QString &folder) {
     const QStringList injections{"injection.ansible.keywords", "injection.ansible.jinja-braces",
                                  "injection.ansible.jinja-single-quote-escape", "injection.ansible.jinja-double-quote-escape"};
     m_languages = {
-        {"ansible", "Ansible", "source.ansible", injections, {}},
-        {"css", "CSS", "source.css", {}, {"css"}},
-        {"diff", "Diff", "source.diff", {}, {"diff", "patch", "rej"}},
-        {"git-commit", "Git commit message", "text.git-commit", {}, {"COMMIT_EDITMSG", "MERGE_MSG", "SQUASH_MSG", "TAG_EDITMSG"}},
+        {"ansible", "Ansible", "source.ansible", injections, {}, {}},
+        {"css", "CSS", "source.css", {}, {"css"}, {}},
+        {"diff", "Diff", "source.diff", {}, {"diff", "patch", "rej"}, {}},
+        {"git-commit", "Git commit message", "text.git-commit", {}, {"COMMIT_EDITMSG", "MERGE_MSG", "SQUASH_MSG", "TAG_EDITMSG"}, {}},
         {"ini", "INI", "source.ini", {},
          {"ini", "conf", "cfg", "desktop", "service", "socket", "timer", "target", "mount", "path", "network", "netdev", "link",
-          "properties", ".editorconfig", ".gitconfig", ".gitmodules"}},
-        {"json", "JSON", "source.json", {}, {"json", "jsonc", "webmanifest"}},
-        {"lua", "Lua", "source.lua", {}, {"lua", "rockspec"}},
-        {"markdown", "Markdown", "text.html.markdown", {}, {"md", "markdown", "mdown", "mkd"}},
-        {"python", "Python", "source.python", {}, {"py", "pyi", "pyw"}},
-        {"shell", "Shell", "source.shell", {}, {"sh", "bash", "zsh", "ksh"}},
-        {"toml", "TOML", "source.toml", {}, {"toml", "Cargo.lock", "poetry.lock", "uv.lock"}},
-        {"yaml", "YAML", "source.yaml", {}, {"yml", "yaml"}},
+          "properties", ".editorconfig", ".gitconfig", ".gitmodules"}, {}},
+        {"json", "JSON", "source.json", {}, {"json", "jsonc", "webmanifest"}, {}},
+        {"lua", "Lua", "source.lua", {}, {"lua", "rockspec"}, {}},
+        {"markdown", "Markdown", "text.html.markdown", {}, {"md", "markdown", "mdown", "mkd"}, {}},
+        {"python", "Python", "source.python", {}, {"py", "pyi", "pyw"}, {}},
+        {"shell", "Shell", "source.shell", {}, {"sh", "bash", "zsh", "ksh"}, {}},
+        {"toml", "TOML", "source.toml", {}, {"toml", "Cargo.lock", "poetry.lock", "uv.lock"}, {}},
+        {"yaml", "YAML", "source.yaml", {}, {"yml", "yaml"}, {}},
     };
     for (const char *scope : {"injection.ansible.keywords", "injection.ansible.jinja-braces", "injection.ansible.jinja-conditionals",
                               "injection.ansible.jinja-single-quote-escape", "injection.ansible.jinja-double-quote-escape"})
@@ -65,7 +65,8 @@ Languages::Languages(const QString &folder) {
             continue;
         const QJsonObject json = QJsonDocument::fromJson(file.readAll()).object();
         const QString scope = json.value("scopeName").toString();
-        if (scope.isEmpty())
+        // Without rules it would only take the colors away.
+        if (scope.isEmpty() || (m_sources.contains(scope) && !json.value("patterns").isArray()))
             continue;
         m_sources[scope] = info.filePath();
         QStringList fileTypes;
@@ -74,7 +75,12 @@ Languages::Languages(const QString &folder) {
         // One for a language there is already takes its place.
         const auto known = std::find_if(m_languages.begin(), m_languages.end(), [&](const Language &l) { return l.scope == scope; });
         if (known == m_languages.end())
-            m_languages << Language{scope, json.value("name").toString(scope), scope, {}, fileTypes};
+            m_languages << Language{scope, json.value("name").toString(scope), scope, {}, fileTypes, fileTypes};
+        else {
+            known->name = json.value("name").toString(known->name);
+            known->fileTypes += fileTypes;
+            known->ownTypes += fileTypes;
+        }
     }
     std::sort(m_languages.begin(), m_languages.end(),
               [](const Language &a, const Language &b) { return a.name.compare(b.name, Qt::CaseInsensitive) < 0; });
@@ -102,6 +108,27 @@ QString Languages::detect(const QString &path, const QByteArray &head) const {
         if (shell.match(QString::fromUtf8(firstLine)).hasMatch())
             return "shell";
     }
+    // A type is an extension or a whole name, like Dockerfile. The longest one
+    // that fits decides, and of C and c the one written like the file's.
+    const auto byType = [&](QStringList Language::*types) {
+        QString best;
+        qsizetype most = 0;
+        for (const Language &language : m_languages)
+            for (const QString &type : language.*types) {
+                if (type.isEmpty() || (name != type && !name.endsWith('.' + type, Qt::CaseInsensitive)))
+                    continue;
+                const qsizetype fit = 2 * type.size() + (name.endsWith(type) ? 1 : 0);
+                if (fit > most) {
+                    most = fit;
+                    best = language.id;
+                }
+            }
+        return best;
+    };
+    // What the user's own grammars ask for goes first. Another grammar for
+    // YAML still leaves Ansible to be told from it.
+    if (const QString own = byType(&Language::ownTypes); !own.isEmpty() && own != "yaml")
+        return own;
     if (extension == "yml" || extension == "yaml") {
         // Ansible is YAML by its place in a project, or by what it says.
         static const QRegularExpression place(
@@ -121,21 +148,7 @@ QString Languages::detect(const QString &path, const QByteArray &head) const {
     static const QStringList shellFiles{".bashrc", ".bash_profile", ".bash_aliases", ".profile", ".zshrc", ".zshenv", "PKGBUILD"};
     if (shellFiles.contains(name))
         return "shell";
-    // A type is an extension or a whole name, like Dockerfile. The longest one
-    // that fits decides, and of C and c the one written like the file's.
-    QString best;
-    qsizetype most = 0;
-    for (const Language &language : m_languages)
-        for (const QString &type : language.fileTypes) {
-            if (type.isEmpty() || (name != type && !name.endsWith('.' + type, Qt::CaseInsensitive)))
-                continue;
-            const qsizetype fit = 2 * type.size() + (name.endsWith(type) ? 1 : 0);
-            if (fit > most) {
-                most = fit;
-                best = language.id;
-            }
-        }
-    return best;
+    return byType(&Language::fileTypes);
 }
 
 std::shared_ptr<Tokenizer> Languages::tokenizer(const QString &id) {

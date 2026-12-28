@@ -2,6 +2,7 @@
 
 #include <QAbstractListModel>
 #include <QFileSystemWatcher>
+#include <QJsonObject>
 #include <QPointer>
 #include <QTimer>
 #include <functional>
@@ -51,7 +52,8 @@ public:
     Q_INVOKABLE bool keepsDiscarded(const QString &path) const;
 
     void restoreSession();
-    Document *openPath(const QString &path, qint64 line = 0);
+    // closed is what the session kept of it, to go on from.
+    Document *openPath(const QString &path, qint64 line = 0, const QJsonObject &closed = {});
     Document *newWith(const QByteArray &bytes);
 
     Q_INVOKABLE void newDocument();
@@ -101,6 +103,7 @@ private:
     void remove(int index);
     void changed(Document *document);
     void say(const QString &message, bool notice);
+    void openFailed(const QString &message);
     // The folders that tell a file from others with its name, when there are any.
     QString placeOf(const Document *document) const;
     void placesChanged();
@@ -116,6 +119,7 @@ private:
     int m_current = -1;
     QString m_message;
     bool m_notice = false;
+    QStringList m_failures; // of the files being opened together
     // As in the session, the last one closed last. Only those closed without
     // saving have an id, which names their recovery files.
     QList<QJsonObject> m_closed;

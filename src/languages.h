@@ -11,6 +11,7 @@ struct Language {
     QString scope;
     QStringList inject;
     QStringList fileTypes; // extensions, or whole names
+    QStringList ownTypes;  // those of them a grammar of the user's asked for
 };
 
 // How a language writes a comment: from a mark to the end of the line, or

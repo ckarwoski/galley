@@ -35,7 +35,8 @@ QJsonObject entryOf(const Document *document) {
             {"untitled", document->untitledNumber},
             {"language", document->chosenLanguage()},
             {"indent", document->chosenIndent()},
-            {"anchor", s.anchor},
+            // A column would come back as all the text between its corners.
+            {"anchor", s.column ? s.caret : s.anchor},
             {"caret", s.caret},
             {"scrollX", document->scrollX},
             {"scrollY", document->scrollY}};
@@ -129,6 +130,14 @@ void Workspace::say(const QString &message, bool notice) {
     m_message = message;
     m_notice = notice;
     emit messageChanged();
+}
+
+// Several files can be opened at once, and each that fails is told of.
+void Workspace::openFailed(const QString &message) {
+    if (m_failures.isEmpty())
+        QMetaObject::invokeMethod(this, [this] { m_failures.clear(); }, Qt::QueuedConnection);
+    m_failures << message;
+    setMessage(m_failures.join('\n'));
 }
 
 QString Workspace::placeOf(const Document *document) const {
@@ -317,16 +326,16 @@ Document *Workspace::newWith(const QByteArray &bytes) {
     return document;
 }
 
-Document *Workspace::openPath(const QString &path, qint64 line) {
+Document *Workspace::openPath(const QString &path, qint64 line, const QJsonObject &closed) {
     const QFileInfo info(path);
     const QString absolute = plainPath(QDir::isAbsolutePath(path) ? path : QDir::currentPath() + "/" + path);
     // Qt puts this character for what it can't decode, so the name is lost.
     if (path.contains(QChar::ReplacementCharacter) && !info.exists()) {
-        setMessage(tr("%1 has a name that isn't UTF-8. Rename it to open it.").arg(absolute));
+        openFailed(tr("%1 has a name that isn't UTF-8. Rename it to open it.").arg(absolute));
         return nullptr;
     }
     if (info.isDir()) {
-        setMessage(tr("%1 is a folder.").arg(absolute));
+        openFailed(tr("%1 is a folder.").arg(absolute));
         return nullptr;
     }
     if (Document *open = openAt(absolute)) {
@@ -336,12 +345,14 @@ Document *Workspace::openPath(const QString &path, qint64 line) {
         return open;
     }
     Document *document = make({}, absolute);
+    if (!closed.isEmpty())
+        readEntry(closed, document);
     QString error;
     const auto failure = connect(document, &Document::failed, this, [&](const QString &message) { error = message; });
     document->openWithHistory(absolute, closedFolder(absolute));
     disconnect(failure);
     if (!error.isEmpty()) {
-        setMessage(error);
+        openFailed(error);
         delete document;
         return nullptr;
     }
@@ -455,6 +466,14 @@ void Workspace::remove(int index) {
         if (wanted != m_closed.cend() && !openAt(wanted->value("path").toString())) {
             m_closed.move(wanted - m_closed.cbegin(), m_closed.size() - 1);
             m_wanted.clear();
+            // The one it took the place of waits behind the others of this
+            // file, or the two would take turns and hide those.
+            if (!discarded.isEmpty()) {
+                const auto first = std::find_if(m_closed.cbegin(), m_closed.cend(), [&](const QJsonObject &e) {
+                    return e.contains("id") && e.value("path") == entry.value("path");
+                });
+                m_closed.move(m_closed.size() - 2, first - m_closed.cbegin());
+            }
         }
     }
     if (index < m_current || m_current >= m_documents.size())
@@ -499,7 +518,7 @@ void Workspace::reopenClosed() {
             m_closed.removeAt(i);
         } else if (QFile::exists(path)) { // or it may be there again later
             m_closed.removeAt(i);
-            openPath(path);
+            openPath(path, 0, entry);
             return;
         }
     }
@@ -543,8 +562,14 @@ void Workspace::watch() {
     QStringList away;
     for (const Document *document : std::as_const(m_documents))
         if (!document->path().isEmpty() && !QFile::exists(document->path()))
-            if (const QString folder = QFileInfo(document->path()).absolutePath(); !away.contains(folder) && QFile::exists(folder))
+        {
+            // The folder can be gone too, as in another branch.
+            QString folder = QFileInfo(document->path()).absolutePath();
+            while (!QFile::exists(folder) && folder != "/")
+                folder = QFileInfo(folder).absolutePath();
+            if (!away.contains(folder))
                 away << folder;
+        }
     const QStringList folders = m_watcher.directories();
     for (const QString &folder : folders)
         if (!away.contains(folder))

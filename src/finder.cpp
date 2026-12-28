@@ -11,12 +11,15 @@ Finder::Finder(QObject *parent) : QObject(parent) {
 Finder::~Finder() {
     if (m_cancel)
         *m_cancel = true;
-    cancelReplacing();
+    for (const auto &cancel : std::as_const(m_replacing))
+        *cancel = true;
 }
 
+bool Finder::replacing() const { return m_view && m_replacing.contains(m_view->document()); }
+
 void Finder::cancelReplacing() {
-    if (m_replacing)
-        *m_replacing = true;
+    if (replacing())
+        *m_replacing.value(m_view->document()) = true;
 }
 
 void Finder::setView(EditorView *view) {
@@ -270,18 +273,25 @@ void Finder::replace() {
 }
 
 void Finder::replaceAll() {
-    if (!m_view || !m_view->document() || !m_view->document()->editable() || m_query.pattern.isEmpty() || m_replacing)
+    if (!m_view || !m_view->document() || !m_view->document()->editable() || m_query.pattern.isEmpty() || replacing())
         return;
-    m_replacing = std::make_shared<std::atomic<bool>>(false);
+    const auto cancel = std::make_shared<std::atomic<bool>>(false);
     if (m_cancel)
         *m_cancel = true;
     m_later.stop();
     m_busy = true;
     emit resultChanged();
     QPointer<Document> document(m_view->document());
+    const QObject *key = document;
+    m_replacing[key] = cancel;
+    connect(document, &QObject::destroyed, this, [this, key, cancel] {
+        *cancel = true;
+        if (m_replacing.value(key) == cancel)
+            m_replacing.remove(key);
+    });
     document->setLocked(true); // the edits only fit the text they were found in
     QPointer<Finder> self(this);
-    QThreadPool::globalInstance()->start([self, document, cancel = m_replacing, text = document->text(), query = m_query, with = m_replacement,
+    QThreadPool::globalInstance()->start([self, document, key, cancel, text = document->text(), query = m_query, with = m_replacement,
                                           newline = document->newline(), scope = scope()] {
         QString error;
         auto edits = std::make_shared<std::vector<Edit>>(replaceEdits(text, query, with, newline, 0, text.size(), &error, cancel.get(), scope.get()));
@@ -303,18 +313,16 @@ void Finder::replaceAll() {
         }
         QMetaObject::invokeMethod(
             QCoreApplication::instance(),
-            [self, document, cancel, edits, changes = std::move(changes), found, error] {
-                if (self)
-                    self->m_replacing.reset();
-                if (!document) {
-                    if (self)
-                        emit self->resultChanged();
+            [self, document, key, cancel, edits, changes = std::move(changes), found, error] {
+                if (self && self->m_replacing.value(key) == cancel)
+                    self->m_replacing.remove(key);
+                if (!document)
                     return;
-                }
                 document->setLocked(false);
                 if (!edits->empty() && !*cancel)
                     document->apply(*edits, Selection::at(edits->front().pos), false, changes);
-                if (!self)
+                // Another one may be shown by now.
+                if (!self || !self->m_view || self->m_view->document() != document)
                     return;
                 self->restart(false);
                 self->m_error = *cancel ? tr("Cancelled.") : error;

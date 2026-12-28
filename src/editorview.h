@@ -263,7 +263,9 @@ private:
 
     void restyle();
     void recolor();
-    void updateMetrics();
+    bool caretInSight() const;
+    // follow keeps the caret in sight if it was.
+    void updateMetrics(bool follow = true);
     void textChanged();
     void scrollTo(double x, double y);
     void reveal(bool center = false);
@@ -290,6 +292,7 @@ private:
     bool m_metricsStale = true;
     double m_gutter = 0;
     mutable double m_widest = 0;
+    bool m_unmeasured = true; // no line has been drawn yet that says how wide it gets
     mutable QCache<QByteArray, std::shared_ptr<ShapedLine>> m_shaped{1000};
     int m_epoch = 0; // changes when no drawn text can be kept
     std::shared_ptr<const std::vector<Match>> m_matches;
@@ -322,6 +325,7 @@ private:
     std::vector<Range> m_dragOthers; // what the mouse adds a selection to
     qint64 m_dragLine = 0, m_dragCell = 0;
     QPointF m_mouse;
+    double m_pressedX = 0;
     QTimer m_dragScroll;
     qint64 m_lastTriple = 0;
     QTimer m_blink;

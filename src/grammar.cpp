@@ -511,9 +511,10 @@ void Tokenizer::capture(Pass &pass, const std::vector<Frame> &stack, const QMap<
         const int named = pushScopes(around, expandName(it->name, pass.line, regions));
         if (it->patterns >= 0) {
             // The captured text goes through patterns of its own. Those can
-            // capture in turn, but not for ever.
-            if (m_depth < 20) {
+            // capture in turn, but not for ever, nor in ever more places.
+            if (m_depth < 20 && m_nested < 20000) {
                 ++m_depth;
+                ++m_nested;
                 std::vector<Frame> inner = stack;
                 Frame frame;
                 frame.rule = it->patterns;
@@ -655,7 +656,7 @@ int Tokenizer::tokenize(int state, const QByteArray &line, bool firstLine, std::
                 c = '?';
     text += '\n';
     int produced = 0;
-    m_depth = 0;
+    m_depth = m_nested = 0;
     Pass pass{text, int(text.size()), ++m_passes, spans, &produced};
     run(pass, stack, 0, firstLine, true);
 

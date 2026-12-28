@@ -105,9 +105,9 @@ void eachMatch(const Text &text, const SearchQuery &query, qint64 from, const pc
             first = std::max<qint64>(0, base - Around);
             while (first < base && continues(first))
                 ++first;
-            if (end + Around < size) {
-                last = text.lineStart(text.lineOf(end + Around));
-                if (last <= end) {
+            if (end + 2 * Around < size) {
+                last = text.lineStart(text.lineOf(end + 2 * Around));
+                if (last < end + Around) { // a long line
                     last = end + Around;
                     while (last > end && continues(last))
                         --last;

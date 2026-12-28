@@ -234,12 +234,15 @@ void Theme::reload() {
     // A theme switch replaces symlinks and files, so watch the parents too and
     // re-arm after every change. Watching the nearest existing ancestor means
     // installing Omarchy later works without restarting the app.
-    QString ancestor = m_directory;
-    while (!QFileInfo::exists(ancestor) && ancestor != "/")
-        ancestor = QFileInfo(ancestor).absolutePath();
+    const auto nearest = [](QString path) {
+        while (!QFileInfo::exists(path) && path != "/")
+            path = QFileInfo(path).absolutePath();
+        return path;
+    };
+    const QString ancestor = nearest(m_directory);
     QStringList candidates{ancestor, QFileInfo(ancestor).absolutePath(), m_directory,
                            m_directory + "/theme", m_directory + "/theme/colors.toml",
-                           m_directory + "/theme/shell.toml", QFileInfo(m_shellConfig).absolutePath(), m_shellConfig};
+                           m_directory + "/theme/shell.toml", nearest(QFileInfo(m_shellConfig).absolutePath()), m_shellConfig};
     candidates.removeDuplicates();
     for (const auto &path : candidates)
         if (QFileInfo::exists(path))

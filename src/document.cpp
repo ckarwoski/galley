@@ -15,11 +15,12 @@
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/xattr.h>
+#include <tuple>
 #include <unistd.h>
 
 namespace {
 
-enum Record : quint8 { Header = 1, Edits, Undo, Redo, Saved, Stamp };
+enum Record : quint8 { Header = 1, Edits, Undo, Redo, Saved, Stamp, Touched };
 constexpr quint32 JournalVersion = 1;
 // Past this, a clean document starts over from its file on the next launch
 // rather than replaying a long history.
@@ -228,6 +229,10 @@ QString Document::title() const { return m_path.isEmpty() ? QString() : QFileInf
 void Document::setLocked(bool locked) {
     m_locked = locked;
     emit stateChanged();
+    // Changes to the file were passed over meanwhile. What the command did
+    // comes first.
+    if (!locked)
+        QMetaObject::invokeMethod(this, &Document::checkDisk, Qt::QueuedConnection);
 }
 
 void Document::reset(const Text &text) {
@@ -279,7 +284,11 @@ QString Document::languageName() const {
 
 // The first line decides.
 void Document::detectNewline() {
-    m_crlf = text().lineCount() > 1 && text().at(text().lineStart(1) - 2) == '\r';
+    // A single line doesn't say, so what it was before stays.
+    if (text().lineCount() > 1)
+        m_crlf = text().at(text().lineStart(1) - 2) == '\r';
+    else if (m_path.isEmpty() && text().size() == 0)
+        m_crlf = false;
 }
 
 // Line endings and indentation, from the first part of the text.
@@ -496,6 +505,7 @@ void Document::apply(const std::vector<Edit> &edits, const Selection &after, boo
         changes = changesOf(edits);
     merge = merge && m_current > 0 && m_current + 1 == m_versions.size();
     const bool journalled = m_journalFd >= 0 || startJournal();
+    const bool first = text().size() == 0;
 
     push(m_versions, m_current, edits, merge, selection, after, changes);
     m_highlighter.edited(text(), m_versions[m_current].sameHead, m_versions[m_current].sameTail);
@@ -515,6 +525,15 @@ void Document::apply(const std::vector<Edit> &edits, const Selection &after, boo
         record(bytes);
     }
     selection = after;
+    // Text pasted into an empty tab brings its indentation.
+    if (first && m_chosenIndent == 0 && text().lineCount() > 1) {
+        const auto was = std::tuple(softTabs, tabSize, m_crlf);
+        detectStyle();
+        if (was != std::tuple(softTabs, tabSize, m_crlf)) {
+            emit indentChanged();
+            emit stateChanged();
+        }
+    }
     updateDirty();
     emit edited(changes);
     emit textChanged();
@@ -848,6 +867,8 @@ Document::Restored Document::replay(const QString &folder) {
         } else if (type == Stamp) {
             in >> result.path >> result.stamp;
             result.everSaved = false; // the file holds something else
+        } else if (type == Touched) {
+            in >> result.path >> result.stamp; // and still what was saved
         }
         at += 12 + qsizetype(size);
         result.validSize = at;
@@ -906,6 +927,12 @@ void Document::adopt(Restored restored) {
     m_stamp = restored.stamp;
     m_firstRecorded = 0;
     m_lastRecorded = m_versions.size() - 1;
+    // A text that is down to one line has its line endings from before.
+    for (size_t i = m_current + 1; i-- > 0;)
+        if (const Text &was = m_versions[i].text; was.lineCount() > 1) {
+            m_crlf = was.at(was.lineStart(1) - 2) == '\r';
+            break;
+        }
     detectStyle();
     detectLanguage();
     updateDirty();
@@ -1018,8 +1045,11 @@ void Document::save(const QString &path, bool overwriteChanges) {
                 }
                 const bool renamed = self->m_path != target;
                 self->m_path = target;
-                if (renamed && isMakefile(target) && self->m_chosenIndent == 0)
-                    self->softTabs = false;
+                if (renamed && self->m_chosenIndent == 0) {
+                    self->softTabs = true; // unless the text or the name says otherwise
+                    self->detectStyle();
+                    emit self->indentChanged();
+                }
                 if (renamed && self->m_chosenLanguage.isEmpty()
                     && Languages::instance().detect(target, self->text().read(0, 16 * 1024)) != self->m_language)
                     self->detectLanguage();
@@ -1049,8 +1079,11 @@ void Document::checkDisk() {
     if (m_path.isEmpty() || m_loading || m_saving || m_locked)
         return;
     const DiskStamp now = DiskStamp::of(m_path);
-    if (now == m_stamp)
+    if (now == m_stamp) { // perhaps again, as when a backup is put back
+        if (std::exchange(m_conflict, false))
+            emit stateChanged();
         return;
+    }
     if (m_unread) { // it changed, so perhaps it can be read now
         m_stamp = now;
         if (now.size >= 0)
@@ -1093,7 +1126,7 @@ void Document::checkDisk() {
             m_stamp = now;
             m_conflict = false;
             if (m_journalFd >= 0)
-                record(payload(Stamp, m_path, now));
+                record(payload(Touched, m_path, now));
             emit stateChanged();
             return;
         }

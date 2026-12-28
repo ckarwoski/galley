@@ -168,7 +168,12 @@ EditorView::EditorView(QQuickItem *parent) : QQuickItem(parent) {
     m_dragScroll.setInterval(16);
     connect(&m_dragScroll, &QTimer::timeout, this, [this] {
         const double over = m_mouse.y() < 0 ? m_mouse.y() : m_mouse.y() > height() ? m_mouse.y() - height() : 0;
-        const double beside = m_mouse.x() < m_gutter ? m_mouse.x() - m_gutter : m_mouse.x() > width() ? m_mouse.x() - width() : 0;
+        // The mouse can't go past the right edge where that is the screen's.
+        constexpr double Edge = 4;
+        const double beside = m_mouse.x() < m_gutter ? m_mouse.x() - m_gutter
+                              : m_mouse.x() >= width() - Edge && m_mouse.x() > m_pressedX
+                                  ? std::max(m_mouse.x() - width(), 0.0) + 8 * Edge
+                                  : 0;
         if (over != 0 || beside != 0) {
             scrollTo(scrollX() + beside / 4, scrollY() + over / 2);
             mouseSelect(m_mouse, QGuiApplication::queryKeyboardModifiers() & Qt::AltModifier);
@@ -203,6 +208,7 @@ void EditorView::setDocument(Document *document) {
     m_dropAt = -1;
     m_wantedX.clear();
     m_widest = 0;
+    m_unmeasured = true;
     m_preedit.clear();
     if (document) {
         m_connections << connect(document, &Document::edited, this, &EditorView::edited)
@@ -216,6 +222,7 @@ void EditorView::setDocument(Document *document) {
                       << connect(&document->highlighter(), &Highlighter::changed, this, [this] { update(); })
                       << connect(document, &Document::selectionRestored, this, [this] {
                              m_typing = false;
+                             m_wantedX.clear();
                              // Rows and cells are what an edit records of a
                              // column; its positions follow from the text.
                              const Selection s = m_document->selection;
@@ -231,7 +238,7 @@ void EditorView::setDocument(Document *document) {
                          });
     }
     m_metricsStale = true;
-    updateMetrics();
+    updateMetrics(false); // it stays where it was left
     emit documentChanged();
     emit scrolled();
     emit caretMoved();
@@ -278,19 +285,27 @@ void EditorView::setThemeColors(const QVariantMap &v) {
     recolor();
 }
 
-void EditorView::updateMetrics() {
+void EditorView::updateMetrics(bool follow) {
     if (!m_metricsStale)
         return;
     m_metricsStale = false;
+    const bool seen = follow && caretInSight();
     const double topLine = m_metrics.height > 0 ? scrollY() / m_metrics.height : 0;
+    const double cell = m_metrics.cell;
     const double ratio = window() ? window()->effectiveDevicePixelRatio() : 1;
     m_metrics = TypeMetrics::make(m_family, m_size, m_lineHeight, m_ligatures, ratio, m_document ? m_document->tabSize : 4);
     m_shaped.clear();
     m_widest = 0;
+    m_unmeasured = true;
     ++m_epoch;
-    if (m_document)
+    if (m_document) {
         m_document->scrollY = m_metrics.snap(topLine * m_metrics.height);
+        if (cell > 0)
+            m_document->scrollX = m_metrics.snap(scrollX() / cell * m_metrics.cell);
+    }
     textChanged();
+    if (seen)
+        reveal();
 }
 
 void EditorView::textChanged() {
@@ -306,7 +321,14 @@ void EditorView::textChanged() {
     update();
 }
 
-double EditorView::contentWidth() const { return wraps() ? width() : m_gutter + Padding + m_widest + 4 * m_metrics.cell; }
+double EditorView::contentWidth() const {
+    if (wraps())
+        return width();
+    const double measured = m_gutter + Padding + m_widest + 4 * m_metrics.cell;
+    // Until lines have been drawn, where it was scrolled to is all there is to
+    // go by.
+    return m_unmeasured && scrollX() > 0 ? std::max(measured, scrollX() + width()) : measured;
+}
 
 double EditorView::contentHeight() const {
     return m_document ? double(rowCount()) * m_metrics.height + 2 * Padding : 0;
@@ -351,12 +373,20 @@ void EditorView::reveal(bool center) {
 
 // --- Wrapping ---
 
+bool EditorView::caretInSight() const {
+    return m_document && boundingRect().contains(inputMethodQuery(Qt::ImCursorRectangle).toRectF().center());
+}
+
 void EditorView::setWrap(bool v) {
+    // The caret stays in sight if it was.
+    const bool seen = caretInSight();
     m_wrap = v;
     m_wantedX.clear();
     if (m_document) {
         rewrap();
         scrollTo(scrollX(), scrollY());
+        if (seen)
+            reveal();
         emit scrolled();
         update();
     }
@@ -786,10 +816,12 @@ QByteArray EditorView::selectedText() const {
     if (!s.column && s.others.empty())
         return text().read(s.from(), s.to() - s.from());
     QByteArray out;
-    bool first = true;
+    // One that ends with the end of its line needs no other.
+    bool ended = true;
     for (const Range &range : selectedRanges()) {
-        if (!std::exchange(first, false))
+        if (!ended)
             out += m_document->newline();
+        ended = !range.empty() && text().at(range.to() - 1) == '\n';
         out += text().read(range.from(), range.to() - range.from());
     }
     return out;
@@ -871,6 +903,7 @@ void EditorView::setSelection(const Selection &selection) {
         return;
     m_document->selection = selection;
     m_typing = false;
+    m_wantedX.clear();
     emit caretMoved();
     wakeCaret();
     if (window())
@@ -1201,12 +1234,15 @@ void EditorView::replaceSelectionOrAll(const QByteArray &with) {
         // stays one, and none where there are no more.
         const std::vector<Range> ranges = selectedRanges();
         std::vector<qsizetype> had;
-        for (const Range &range : ranges)
-            had.push_back(text().lineOf(range.to()) - text().lineOf(range.from()) + 1);
+        std::vector<bool> ended; // with the end of a line, which it keeps
+        for (const Range &range : ranges) {
+            ended.push_back(!range.empty() && text().at(range.to() - 1) == '\n');
+            had.push_back(text().lineOf(range.to()) - text().lineOf(range.from()) + (ended.back() ? 0 : 1));
+        }
         const qsizetype lines = std::accumulate(had.begin(), had.end(), qsizetype(0));
         QList<QByteArray> parts = with.split('\n');
         // The newline that tools end with, unless it ends a line of its own.
-        if (parts.size() > lines && parts.last().isEmpty())
+        if ((parts.size() > lines || ended.back()) && parts.last().isEmpty())
             parts.removeLast();
         // More lines than there were: nothing of a text is dropped, but of a
         // list for single lines what is left over is.
@@ -1214,10 +1250,13 @@ void EditorView::replaceSelectionOrAll(const QByteArray &with) {
             had.back() += parts.size() - lines;
         QList<QByteArray> pieces;
         qsizetype next = 0;
-        for (const qsizetype count : had) {
+        for (size_t i = 0; i < had.size(); ++i) {
+            const qsizetype count = had[i];
             QByteArray piece = parts.mid(next, count).join('\n');
             if (piece.endsWith('\r'))
                 piece.chop(1);
+            if (ended[i] && next < parts.size())
+                piece += m_document->newline();
             pieces << piece;
             next += count;
         }
@@ -1340,9 +1379,7 @@ void EditorView::erase(bool forward, bool word) {
 void EditorView::newLine() {
     if (!m_document->editable())
         return;
-    const Selection s = m_document->selection;
-    if (s.column) // a new line can't go in every row and leave a column
-        setSelection(Selection::range(s.anchor, s.caret));
+    splitColumn(); // a new line in every row leaves no column
     std::vector<Edit> edits;
     for (const Range &range : all()) {
         const qint64 start = text().lineStart(text().lineOf(range.from()));
@@ -1443,8 +1480,9 @@ void EditorView::toggleComment() {
         lines.push_back({start, bytes.sliced(indent, last - indent), indent});
         least = std::min(least, indent);
         const QByteArray &body = lines.back().bytes;
+        // The first mark that closes has to be the last, or it is two comments.
         commented = commented && body.startsWith(marks.open)
-                    && (marks.close.isEmpty() || (body.size() >= marks.open.size() + marks.close.size() && body.endsWith(marks.close)));
+                    && (marks.close.isEmpty() || body.indexOf(marks.close, marks.open.size()) == body.size() - marks.close.size());
     }
     std::vector<Edit> edits;
     for (const Found &line : lines) {
@@ -1478,9 +1516,12 @@ void EditorView::tab(bool back) {
     const Selection s = m_document->selection;
     const QByteArray unit = m_document->softTabs ? QByteArray(m_document->tabSize, ' ') : QByteArray("\t");
     const std::vector<Range> ranges = all();
-    // One with the end of its line is of whole lines, and is indented.
+    // One with the end of its line is of whole lines, and is indented. The last
+    // line may have no end to select.
     const bool within = std::all_of(ranges.begin(), ranges.end(), [&](const Range &range) {
-        return text().lineOf(range.from()) == text().lineOf(range.to());
+        const qint64 number = text().lineOf(range.from());
+        return number == text().lineOf(range.to())
+               && (range.empty() || range.from() != text().lineStart(number) || range.to() != text().size());
     });
     if (!back && s.column) {
         insert(m_document->softTabs ? QByteArray(m_document->tabSize - rows().left % m_document->tabSize, ' ') : unit, true);
@@ -1885,6 +1926,7 @@ void EditorView::mousePressEvent(QMouseEvent *event) {
     m_shiftAlone = false;
     m_shiftTapped = 0;
     m_mouse = event->position();
+    m_pressedX = m_mouse.x();
     const Spot spot = spotAt(m_mouse);
     const auto [number, cellX] = cellAt(spot);
     const qint64 pos = posAt(spot);
@@ -2297,6 +2339,8 @@ QSGNode *EditorView::updatePaintNode(QSGNode *old, UpdatePaintNodeData *) {
     const Rows r = s.column ? rows() : Rows{0, -1, 0, 0};
     const double seen = width() - m_gutter;
     const double widest = m_widest;
+    if (std::exchange(m_unmeasured, false) && scrollX() > 0) // that far at least
+        m_widest = std::max(m_widest, scrollX() + width() - m_gutter - Padding - 4 * m_metrics.cell);
 
     // Only what can be seen of the selections and the scope.
     const qint64 seenFrom = text().lineStart(first), seenTo = text().lineEnd(last);

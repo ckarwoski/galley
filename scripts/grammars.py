@@ -41,7 +41,13 @@ for name, path in {
 }.items():
     save(name, json.loads((vscode / path).read_text()))
 
-save("toml", json.loads((taplo / "editors/vscode/toml.tmLanguage.json").read_text()))
+# Strings on one line end with it, closed or not: one being typed would color the
+# rest of the file.
+toml = json.loads((taplo / "editors/vscode/toml.tmLanguage.json").read_text())
+for pattern in toml["repository"]["value"]["patterns"]:
+    if pattern.get("name", "") in ("string.quoted.single.basic.line.toml", "string.quoted.single.literal.line.toml"):
+        pattern["end"] += "|$"
+save("toml", toml)
 
 # An apostrophe in a value, as in Comment=Don't, would make a string of the
 # rest of the file: values end with their line.
