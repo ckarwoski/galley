@@ -4259,6 +4259,7 @@ private slots:
         for (int i = 0; i < languages->property("count").toInt(); ++i) {
             QQuickItem *entry = nullptr;
             QMetaObject::invokeMethod(languages, "itemAt", Q_RETURN_ARG(QQuickItem *, entry), Q_ARG(int, i));
+            QVERIFY(!entry || entry->property("text").toString() != "Git commit message");
             if (entry && entry->property("text").toString() == "Python")
                 QTest::mouseClick(window, Qt::LeftButton, {},
                                   entry->mapToScene({entry->width() / 2, entry->height() / 2}).toPoint());

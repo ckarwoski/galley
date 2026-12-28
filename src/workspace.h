@@ -39,7 +39,7 @@ public:
     Document *current() const { return m_current >= 0 ? m_documents[m_current] : nullptr; }
     Document *at(int index) const { return m_documents.value(index); }
     QString message() const { return m_message; }
-    QVariantList languages() const;
+    QVariantList languages() const; // to choose from
     bool notice() const { return m_notice; }
     Q_INVOKABLE void setMessage(const QString &message) { say(message, false); }
     Q_INVOKABLE void setNotice(const QString &message) { say(message, true); }

@@ -606,8 +606,10 @@ void Workspace::checkDisk() {
 
 QVariantList Workspace::languages() const {
     QVariantList list;
+    // Git names its messages itself, so nobody has to choose that one.
     for (const Language &language : Languages::instance().all())
-        list << QVariantMap{{"id", language.id}, {"name", language.name}};
+        if (language.id != "git-commit")
+            list << QVariantMap{{"id", language.id}, {"name", language.name}};
     return list;
 }
 
