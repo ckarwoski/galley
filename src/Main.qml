@@ -153,8 +153,8 @@ ApplicationWindow {
     Shortcut { sequences: ["Ctrl+=", "Ctrl++"]; onActivated: settings.zoom(1) }
     Shortcut { sequence: "Ctrl+-"; onActivated: settings.zoom(-1) }
     Shortcut { sequence: "Ctrl+0"; onActivated: settings.zoom(0) }
-    Shortcut { sequence: "F1"; onActivated: help.opened ? help.close() : help.open() }
-    Shortcut { sequences: ["Ctrl+?", "Ctrl+Shift+/"]; onActivated: help.opened ? help.close() : help.open() }
+    Shortcut { sequence: "F1"; onActivated: help.open() }
+    Shortcut { sequences: ["Ctrl+?", "Ctrl+Shift+/"]; onActivated: help.open() }
     Shortcut { sequence: "Escape"; enabled: win.bar !== "" && !commandFilter.running && !finder.replacing; onActivated: win.closeBar() }
     Shortcut { sequence: "Escape"; enabled: commandFilter.running; onActivated: commandFilter.cancel() }
     Shortcut { sequence: "Escape"; enabled: finder.replacing && !commandFilter.running; onActivated: finder.cancelReplacing() }
@@ -1265,6 +1265,8 @@ ApplicationWindow {
         Overlay.modal: Rectangle { color: Qt.rgba(0, 0, 0, 0.55) }
         onOpened: helpFlick.forceActiveFocus()
         onClosed: editor.forceActiveFocus()
+        // The window's own shortcuts wait while this is open.
+        Shortcut { sequences: ["F1", "Ctrl+?", "Ctrl+Shift+/"]; enabled: help.opened; onActivated: help.close() }
         background: Rectangle {
             color: theme.background
             border.color: win.line

@@ -4558,6 +4558,15 @@ private slots:
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
 
+        // The keys that open it close it too.
+        for (const QKeyCombination key : {QKeyCombination(Qt::Key_F1), Qt::CTRL | Qt::Key_Question, Qt::CTRL | Qt::SHIFT | Qt::Key_Slash}) {
+            QTest::keyClick(window, key.key(), key.keyboardModifiers());
+            QTRY_VERIFY(help->property("opened").toBool());
+            QTest::keyClick(window, key.key(), key.keyboardModifiers());
+            QTRY_VERIFY(!help->property("visible").toBool());
+            QTRY_VERIFY(editor->hasActiveFocus());
+        }
+
         // The font picker shows each font in the text; Escape goes back, and
         // Enter keeps it.
         auto *fontPicker = window->findChild<QObject *>("fontPicker");
