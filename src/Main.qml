@@ -671,6 +671,7 @@ ApplicationWindow {
                             Layout.maximumHeight: 120
                             clip: true
                             text: commandFilter.error
+                            textFormat: Text.PlainText
                             wrapMode: Text.WrapAnywhere
                             font.family: settings.fontFamily || "monospace"
                             font.pixelSize: win.px(13)

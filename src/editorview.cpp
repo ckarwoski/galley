@@ -61,7 +61,8 @@ int kindOf(const QByteArray &bytes, qsizetype at, qsizetype *length) {
             return 1;
         code = code << 6 | (next & 0x3f);
     }
-    if (code > 0x10ffff)
+    const char32_t least = size == 4 ? 0x10000 : size == 3 ? 0x800 : 0x80;
+    if (code < least || code > 0x10ffff || (code >= 0xd800 && code < 0xe000))
         return 1;
     *length = size;
     switch (QChar::category(code)) {
@@ -1283,17 +1284,22 @@ void EditorView::replaceSelectionOrAll(const QByteArray &with) {
             else
                 had.back() += parts.size() - lines;
         }
-        // Tools that know nothing of \r\n end their lines like this text.
-        const QByteArray newline = with.contains("\r\n") ? "\n" : m_document->newline();
+        // Tools that know nothing of \r\n, or not in every line, end their
+        // lines like this text.
+        const QByteArray newline = m_document->newline();
+        if (m_document->crlf())
+            for (QByteArray &part : parts)
+                if (part.endsWith('\r'))
+                    part.chop(1);
         QList<QByteArray> pieces;
         qsizetype next = 0;
         for (size_t i = 0; i < had.size(); ++i) {
             const qsizetype count = had[i];
             QByteArray piece = parts.mid(next, count).join(newline);
-            if (piece.endsWith('\r'))
+            if (!m_document->crlf() && !ended[i] && piece.endsWith('\r')) // of the \r\n that the tool ended with
                 piece.chop(1);
             if (ended[i] && next < parts.size())
-                piece += m_document->newline();
+                piece += newline;
             pieces << piece;
             next += count;
         }

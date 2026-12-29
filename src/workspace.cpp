@@ -459,6 +459,9 @@ void Workspace::remove(int index) {
     Document *document = m_documents.value(index);
     if (!document)
         return;
+    const auto isWanted = [&](const QJsonObject &e) { return !m_wanted.isEmpty() && e.value("id").toString() == m_wanted; };
+    const auto waiting = std::find_if(m_closed.cbegin(), m_closed.cend(), isWanted);
+    const bool madeWay = waiting != m_closed.cend() && openAt(waiting->value("path").toString()) == document;
     beginRemoveRows({}, index, index);
     m_documents.removeAt(index);
     m_lines.remove(document);
@@ -479,10 +482,8 @@ void Workspace::remove(int index) {
         if (std::count_if(m_closed.cbegin(), m_closed.cend(), plain) > 50)
             m_closed.erase(std::find_if(m_closed.cbegin(), m_closed.cend(), plain));
         // It made way for the text that wasn't saved, which is next then.
-        const auto wanted = std::find_if(m_closed.cbegin(), m_closed.cend(), [&](const QJsonObject &e) {
-            return !m_wanted.isEmpty() && e.value("id").toString() == m_wanted;
-        });
-        if (wanted != m_closed.cend() && !openAt(wanted->value("path").toString())) {
+        const auto wanted = std::find_if(m_closed.cbegin(), m_closed.cend(), isWanted);
+        if (madeWay && wanted != m_closed.cend() && !openAt(wanted->value("path").toString())) {
             m_closed.move(wanted - m_closed.cbegin(), m_closed.size() - 1);
             m_wanted.clear();
             // The one it took the place of waits behind the others of this

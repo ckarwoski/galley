@@ -21,7 +21,8 @@ struct DataDeleter {
 using Code = std::unique_ptr<pcre2_code, CodeDeleter>;
 
 // The pattern for text that goes on after what PCRE is shown: its end isn't
-// the end that \z and \Z mean, so they are replaced by what never matches.
+// the end that \z and \Z mean, so they are replaced by what never matches,
+// without a parenthesis, which would end a comment that they are in.
 QByteArray withoutEnd(const QByteArray &pattern) {
     QByteArray out;
     for (qsizetype i = 0; i < pattern.size(); ++i) {
@@ -36,7 +37,7 @@ QByteArray withoutEnd(const QByteArray &pattern) {
             out += pattern.mid(i - 1, to - i + 1);
             i = to - 1;
         } else if (next == 'z' || next == 'Z') {
-            out += "(?!)";
+            out += "[^\\s\\S]";
         } else {
             out += '\\';
             out += next;
@@ -105,6 +106,8 @@ void eachMatch(const Text &text, const SearchQuery &query, qint64 from, const pc
             first = std::max<qint64>(0, base - Around);
             while (first < base && continues(first))
                 ++first;
+            if (first == base) // not UTF-8, and the text doesn't begin here
+                first = std::max<qint64>(0, base - Around);
             if (end + 2 * Around < size) {
                 last = text.lineStart(text.lineOf(end + 2 * Around));
                 if (last < end + Around) { // a long line
@@ -141,11 +144,11 @@ void eachMatch(const Text &text, const SearchQuery &query, qint64 from, const pc
                 return;
             }
             const PCRE2_SIZE *groups = pcre2_get_ovector_pointer(data.get());
-            // \r\n is one: between its halves $ and ^ would match again.
-            if (wasEmpty && groups[0] == at + 1 && groups[0] < size_t(subject.size()) && subject[qsizetype(at)] == '\r'
-                && subject[qsizetype(at) + 1] == '\n') {
-                at += 2;
-                wasEmpty = false;
+            // \r\n is one: between its halves $ and ^ would match again. What
+            // matches the \n itself is still looked for.
+            if (wasEmpty && groups[0] == groups[1] && groups[0] == at + 1 && groups[0] < size_t(subject.size())
+                && subject[qsizetype(at)] == '\r' && subject[qsizetype(at) + 1] == '\n') {
+                ++at;
                 continue;
             }
             // \K in a lookahead can end a match before it starts.

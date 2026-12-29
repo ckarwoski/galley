@@ -143,6 +143,7 @@ void Finder::restart(bool jump) {
     if (m_view)
         m_view->setMatches(nullptr);
     m_error.clear();
+    m_replaceError.clear();
     if (!m_active || m_query.pattern.isEmpty()) { // nothing is left waiting for a search that won't come
         m_jump = m_selectAll = false;
         m_step = 0;
@@ -233,6 +234,10 @@ void Finder::next(int by) {
     }
     if (count() == 0)
         return;
+    if (!m_replaceError.isEmpty()) {
+        m_replaceError.clear();
+        emit resultChanged();
+    }
     const Selection s = m_view->document()->selection;
     qint64 index;
     if (by > 0) {
@@ -280,19 +285,21 @@ void Finder::replaceAll() {
         *m_cancel = true;
     m_later.stop();
     m_busy = true;
-    emit resultChanged();
+    m_error.clear();
+    m_replaceError.clear();
     QPointer<Document> document(m_view->document());
     const QObject *key = document;
     m_replacing[key] = cancel;
-    connect(document, &QObject::destroyed, this, [this, key, cancel] {
+    const auto destroyed = connect(document, &QObject::destroyed, this, [this, key, cancel] {
         *cancel = true;
         if (m_replacing.value(key) == cancel)
             m_replacing.remove(key);
     });
     document->setLocked(true); // the edits only fit the text they were found in
+    emit resultChanged();
     QPointer<Finder> self(this);
-    QThreadPool::globalInstance()->start([self, document, key, cancel, text = document->text(), query = m_query, with = m_replacement,
-                                          newline = document->newline(), scope = scope()] {
+    QThreadPool::globalInstance()->start([self, document, key, cancel, destroyed, text = document->text(), query = m_query,
+                                          with = m_replacement, newline = document->newline(), scope = scope()] {
         QString error;
         auto edits = std::make_shared<std::vector<Edit>>(replaceEdits(text, query, with, newline, 0, text.size(), &error, cancel.get(), scope.get()));
         // Very many small edits are quicker as one large one.
@@ -313,7 +320,8 @@ void Finder::replaceAll() {
         }
         QMetaObject::invokeMethod(
             QCoreApplication::instance(),
-            [self, document, key, cancel, edits, changes = std::move(changes), found, error] {
+            [self, document, key, cancel, destroyed, edits, changes = std::move(changes), found, error] {
+                disconnect(destroyed);
                 if (self && self->m_replacing.value(key) == cancel)
                     self->m_replacing.remove(key);
                 if (!document)
@@ -325,7 +333,7 @@ void Finder::replaceAll() {
                 if (!self || !self->m_view || self->m_view->document() != document)
                     return;
                 self->restart(false);
-                self->m_error = *cancel ? tr("Cancelled.") : error;
+                self->m_replaceError = *cancel ? tr("Cancelled.") : error;
                 emit self->resultChanged();
                 if (!*cancel)
                     emit self->replaced(int(found));

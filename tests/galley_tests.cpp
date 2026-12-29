@@ -2213,6 +2213,10 @@ private slots:
         QCOMPARE(e.text(), bytes);
         QVERIFY(!finder.error().isEmpty());
         QCOMPARE(replaced.count(), 0);
+        QTRY_COMPARE(finder.count(), 50000); // it says so after searching again too
+        QVERIFY(!finder.error().isEmpty());
+        finder.next();
+        QVERIFY(finder.error().isEmpty());
         finder.replaceAll(); // and again, to the end
         QVERIFY(replaced.wait());
         QCOMPARE(replaced[0][0].toInt(), 50000);
@@ -2230,6 +2234,10 @@ private slots:
         QCOMPARE(replaced("a\r\n\r\nb", "^", "> "), QByteArray("> a\r\n> \r\n> b"));
         QCOMPARE(replaced("a\n\nb", "$", ";"), QByteArray("a;\n;\nb;"));
         QCOMPARE(replaced("\u00e9\r", "$", ";"), QByteArray("\u00e9;\r;"));
+        // The \n alone is a match of its own, also after an empty one.
+        QCOMPARE(replaced("a\r\nb", "x*|\\n", ";"), QByteArray(";a;\r;;b;"));
+        QCOMPARE(replaced("a\r\nb", "$|\\n", ";"), QByteArray("a;\r;b;"));
+        QCOMPARE(replaced("\r\nb", "^|\\n", ";"), QByteArray(";\r;;b"));
     }
 
     void replacingOneSeesTheTextAroundIt() {
@@ -3390,6 +3398,77 @@ private slots:
         QTRY_VERIFY(editor->hasActiveFocus());
     }
 
+    void keysStayWithWhatIsOpen() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        Theme theme(dir.path());
+        App galley(dir.path() + "/state", dir.path() + "/galley.conf", nullptr);
+        QVERIFY(write(dir.path() + "/a", "foo foo\n"));
+        QVERIFY(write(dir.path() + "/b", "foo foo\n"));
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        galley.install(engine);
+        galley.workspace.restoreSession();
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        galley.workspace.openPath(dir.path() + "/b");
+        Document *a = galley.workspace.openPath(dir.path() + "/a");
+        const auto bar = [&] { return window->property("bar").toString(); };
+        const auto label = [&] { return item(window->contentItem(), "findCount")->property("text").toString(); };
+        QCOMPARE(item(window->contentItem(), "filterError")->property("textFormat").toInt(), int(Qt::PlainText));
+
+        QTest::keyClick(window, Qt::Key_F, Qt::ControlModifier);
+        for (const char c : QByteArray("foo"))
+            QTest::keyClick(window, c);
+        QTRY_COMPARE(galley.finder.count(), 2);
+        const int count = galley.workspace.count();
+        const bool wrap = galley.settings.property("wrap").toBool();
+        QStringList wrong;
+        for (const char *name : {"closeDialog", "overwriteDialog", "help", "fontPicker"}) {
+            auto *popup = window->findChild<QObject *>(name);
+            for (const QKeyCombination key : {Qt::CTRL | Qt::Key_N, Qt::CTRL | Qt::SHIFT | Qt::Key_D, Qt::CTRL | Qt::Key_L,
+                                              Qt::CTRL | Qt::Key_PageDown, Qt::CTRL | Qt::Key_1, Qt::ALT | Qt::Key_Z,
+                                              QKeyCombination(Qt::Key_Escape)}) {
+                QVERIFY(QMetaObject::invokeMethod(popup, "open"));
+                QTRY_VERIFY(popup->property("opened").toBool());
+                QTest::keyClick(window, key.key(), key.keyboardModifiers());
+                const bool escape = key.key() == Qt::Key_Escape;
+                if (galley.workspace.count() != count || galley.workspace.current() != a || a->text().bytes() != "foo foo\n" || bar() != "find"
+                    || galley.settings.property("wrap").toBool() != wrap || popup->property("opened").toBool() == escape)
+                    wrong << QString(name) + " " + QKeySequence(key).toString();
+                while (galley.workspace.count() > count)
+                    galley.workspace.closeWithoutSaving(galley.workspace.current());
+                while (a->dirty())
+                    a->undo();
+                galley.workspace.setCurrentIndex(count - 1);
+                galley.settings.setProperty("wrap", wrap);
+                QMetaObject::invokeMethod(popup, "close");
+                window->setProperty("bar", "find");
+                galley.finder.setActive(true);
+            }
+        }
+        QCOMPARE(wrong.join(", "), QString());
+
+        // While it replaces, it says so, and Escape stops just that.
+        QTRY_COMPARE(galley.finder.count(), 2);
+        for (int i = 0; i < 2; ++i) {
+            {
+                const Held held;
+                galley.finder.replaceAll();
+                QCOMPARE(label(), QString("Replacing… Esc cancels"));
+                QVERIFY(galley.finder.error().isEmpty()); // the one before was cancelled
+                QTest::keyClick(window, Qt::Key_Escape);
+                QCOMPARE(bar(), QString("find"));
+            }
+            QTRY_COMPARE(label(), QString("Cancelled."));
+            QCOMPARE(a->text().bytes(), QByteArray("foo foo\n"));
+        }
+    }
+
     void draggingPastTheEdgeEndsWithTheDrag() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
@@ -3741,6 +3820,19 @@ private slots:
         QCOMPARE(searchText(Text::fromBytes(bytes), query, 10, nullptr, 0, nullptr).matches.size(), size_t(0));
     }
 
+    void theSeamIsNoBeginningOrEnd() {
+        const auto count = [](const Text &text, const QString &pattern) {
+            return searchText(text, {pattern, true}, 100).matches.size();
+        };
+        // Bytes that go on with characters that never began.
+        const Text bytes = Text::fromBytes(QByteArray(66 * 1024 * 1024, '\x80') + "x");
+        QCOMPARE(count(bytes, "\\A"), size_t(1));
+        QCOMPARE(count(bytes, "^"), size_t(1));
+        // An end that is only in a comment, and one that is not.
+        const Text lines = Text::fromBytes((QByteArray(1023, '.') + "\n").repeated(66 * 1024));
+        QCOMPARE(count(lines, "(?#not \\z)\\n\\z"), size_t(1));
+    }
+
     void theUsersGrammarsGoFirst() {
         QTemporaryDir dir;
         const auto put = [&](const QString &name, const QByteArray &json) { return write(dir.path() + "/" + name + ".json", json); };
@@ -3962,6 +4054,99 @@ private slots:
         e.view.select(s);
         e.view.replaceSelectionOrAll("a\r\na\r\nc\r\nc\r\n");
         QCOMPARE(e.text(), QByteArray("a\r\na\r\nb\r\nc\r\nc\r\nd\r\n"));
+        e.document.undo();
+        e.view.select(s);
+        e.view.replaceSelectionOrAll("pre\na\r\npre\nc\r\n"); // some of each
+        QCOMPARE(e.text(), QByteArray("pre\r\na\r\nb\r\npre\r\nc\r\nd\r\n"));
+        e.document.undo();
+        s = Selection::range(6, 7);
+        s.others = {{0, 1}};
+        e.view.select(s);
+        e.view.replaceSelectionOrAll("a\r\r\nc\r\r\n"); // only one \r is of the line's end
+        QCOMPARE(e.text(), QByteArray("a\r\r\nb\r\nc\r\r\nd\r\n"));
+        // Where \n is the rule, the exceptions stay.
+        Editing mixed("z\na\r\nb\nc\nd\ne\n");
+        s = Selection::range(7, 9);
+        s.others = {{2, 5}};
+        mixed.view.select(s);
+        mixed.view.replaceSelectionOrAll("a\r\nc\n");
+        QCOMPARE(mixed.text(), QByteArray("z\na\r\nb\nc\nd\ne\n"));
+        s = Selection::range(7, 8);
+        s.others = {{5, 6}};
+        mixed.view.select(s);
+        mixed.view.replaceSelectionOrAll("x\r\ny\r\n"); // but no line is split
+        QCOMPARE(mixed.text(), QByteArray("z\na\r\nx\ny\nd\ne\n"));
+    }
+
+    void movesByWordTakeOverlongBytesOneByOne() {
+        // Not a space, although its bits say so, nor half of a pair.
+        for (const QByteArray &bytes : {QByteArray("a\xe0\x80\xa0" "b c"), QByteArray("a\xed\xa0\x80" "b c")}) {
+            Editing e(bytes);
+            e.view.select(Selection::at(0));
+            e.key(Qt::Key_Right, Qt::ControlModifier);
+            QCOMPARE(e.document.selection.caret, 5);
+        }
+    }
+
+    void whatIsSelectedWhileLoadingStays() {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/large";
+        QVERIFY(write(path, QByteArray("a line\n").repeated(4 * 1024 * 1024)));
+        std::vector<Range> others;
+        const auto after = [&](Selection wanted, const std::function<void(Document &)> &act) {
+            Document document(dir.path() + "/state");
+            document.selection = wanted;
+            {
+                const Held held;
+                document.open(path);
+                act(document);
+            }
+            [&] { QTRY_VERIFY(!document.loading()); }();
+            others = document.selection.others;
+            return std::pair(document.selection.anchor, document.selection.caret);
+        };
+        const auto nothing = [](Document &) {};
+        using Ends = std::pair<qint64, qint64>;
+        QCOMPARE(after(Selection::range(10, 500000), nothing), Ends(10, 500000));
+        QCOMPARE(after(Selection::range(500000, 10), nothing), Ends(500000, 10));
+        qint64 size = 0;
+        const auto all = [&](Document &d) { d.selection = Selection::range(0, size = d.text().size()); };
+        QCOMPARE(after(Selection::range(10, 500000), all).first, 0);
+        QVERIFY(size < 500000);
+        const auto click = [](Document &d) { d.selection = Selection::at(10); };
+        QCOMPARE(after(Selection::range(500000, 10), click), Ends(10, 10));
+        // It can have become shorter since its beginning was read.
+        const auto shorter = [&](Document &d) {
+            d.selection = Selection::range(5000, 6000);
+            d.selection.others = {{3000, 4000}};
+            QVERIFY(write(path, "\u00e9\u00e9\n"));
+        };
+        QCOMPARE(after(Selection::range(10, 500000), shorter), Ends(5, 5));
+        QVERIFY(others.empty());
+        // The beginning of one long line can end inside a character.
+        QVERIFY(write(path, "x" + QByteArray("\u00e9").repeated(8 * 1024 * 1024)));
+        QCOMPARE(after(Selection::range(10, 500000), all), Ends(0, 256 * 1024 - 1));
+        QCOMPARE(size, 256 * 1024);
+    }
+
+    void whatMadeWayIsOnlyForItsOwnTab() {
+        QTemporaryDir dir(QDir::currentPath() + "/discarded-XXXXXX");
+        const QString a = dir.path() + "/a", c = dir.path() + "/c";
+        QVERIFY(write(a, "a\n") && write(c, "c\n"));
+        Workspace workspace(dir.path() + "/state");
+        workspace.restoreSession();
+        Document *document = workspace.openPath(a);
+        document->apply({{0, 0, "changed "}}, Selection::at(8));
+        workspace.closeWithoutSaving(document);
+        document = workspace.openPath(a);
+        workspace.reopenClosed();
+        QVERIFY(workspace.message().contains(a));
+        document->save(dir.path() + "/b");
+        QTRY_COMPARE(document->path(), dir.path() + "/b");
+        workspace.openPath(c);
+        workspace.close(workspace.currentIndex());
+        workspace.reopenClosed();
+        QCOMPARE(workspace.current()->path(), c);
     }
 
     void aWheelNotchIsThreeLines() {

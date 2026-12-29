@@ -55,7 +55,7 @@ public:
     Q_INVOKABLE bool tooMany() const { return count() > EditorView::MostCarets; }
     // Which match is selected, from 1; 0 when none is.
     int position() const;
-    QString error() const { return m_error; }
+    QString error() const { return m_replaceError.isEmpty() ? m_error : m_replaceError; }
 
     Q_INVOKABLE void next(int by = 1);
     Q_INVOKABLE void replace();
@@ -89,6 +89,7 @@ private:
     std::vector<Range> m_scope; // from top to bottom; empty for all of the text
     int m_step = 0; // a move asked for while the search was still running
     QString m_error;
+    QString m_replaceError; // stays while the text is searched again after it
     std::shared_ptr<const std::vector<Match>> m_matches;
     std::shared_ptr<std::atomic<bool>> m_cancel;
     // Cancels it, by the document it goes on in. One that is closed takes its

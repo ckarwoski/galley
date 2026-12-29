@@ -407,7 +407,7 @@ void Document::open(const QString &path) {
     const Selection wanted = selection;
     reset(Text::fromBytes(head.left(head.lastIndexOf('\n') + 1 > 0 ? head.lastIndexOf('\n') + 1 : head.size())));
     m_loading = true;
-    const qint64 cut = selection.anchor != wanted.anchor || selection.caret != wanted.caret ? selection.caret : -1;
+    const Selection cut = selection;
     emit stateChanged();
     emit textChanged();
     QPointer<Document> self(this);
@@ -448,14 +448,26 @@ void Document::open(const QString &path) {
                 self->m_base = base;
                 self->m_stamp = stamp;
                 // Unless it was moved meanwhile.
-                const bool back = cut >= 0 && self->selection.caret == cut && self->selection.anchor <= cut;
                 const Selection kept = self->selection;
+                const bool back = kept.anchor == cut.anchor && kept.caret == cut.caret && !kept.column && kept.others.empty();
+                const QByteArray beginning = self->text().bytes();
                 if (back)
                     self->selection = Selection::range(wanted.anchor, wanted.caret);
                 self->reset(Text::fromStorage(storage));
                 self->m_baseText = self->text();
-                if (!back)
+                // Of another text, as when it was written again since, only
+                // what reset() made of it is sure to fit.
+                if (!back && self->text().read(0, beginning.size()) == beginning) {
                     self->selection = kept;
+                    // The beginning can have ended inside a character.
+                    const auto whole = [&](qint64 &pos) { pos = self->text().characterStart(pos); };
+                    whole(self->selection.anchor);
+                    whole(self->selection.caret);
+                    for (Range &range : self->selection.others) {
+                        whole(range.anchor);
+                        whole(range.caret);
+                    }
+                }
                 self->updateDirty();
                 emit self->stateChanged();
                 emit self->textChanged();
@@ -1092,7 +1104,7 @@ void Document::save(const QString &path, bool overwriteChanges) {
 }
 
 void Document::checkDisk() {
-    if (m_path.isEmpty() || m_loading || m_saving || m_locked)
+    if (m_path.isEmpty() || m_loading || m_saving || m_locked || m_closed)
         return;
     const DiskStamp now = DiskStamp::of(m_path);
     if (now == m_stamp) { // perhaps again, as when a backup is put back
